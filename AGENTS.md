@@ -16,9 +16,23 @@ Commitments made to Apple that no task may break: critical delivery defaults OFF
 - Do not invent API routes, fields, or headers. If api.md does not cover what you need, stop and report; do not guess.
 
 ## Tests
-- Unit tests only. No widget tests, no integration tests, no e2e.
-- Server: every state transition in the incident machine has a test using a fake clock. Every ntfy header alias has a test. Every error code in api.md §1.8 has a test.
-- App: unit-test models, the API client against the mock server, and any pure logic. Do not test widgets.
+A test earns its place by catching a bug a person would ship. If you cannot name that bug, do not
+write the test. Slow, noisy suites cost every agent on every run.
+
+- Write tests for: state transitions (the incident machine, alarm and acknowledge, cubits that
+  decide what the user can do), the API client and routes against `api.md`, money and access
+  decisions, storage and migrations, security and trust checks, parsing of outside input, time
+  logic on a fake clock, and the four Apple commitments above.
+- Never write: widget or screen tests, tests that pin copy, colors, sizes, durations or animation
+  timings, tests of generated code (`freezed`, JSON), getters, enum values or anything the
+  analyzer already proves, tests that read repo source files, tests of dev-only screens and
+  tools, tests that wait on real timers.
+- One unit, one test file. Add cases to the unit's existing file. A new file only for a new unit.
+- A flaky test is fixed or deleted in the same branch that found it. Never rerun it until green.
+- Server: every state transition in the incident machine has a test using a fake clock. Every
+  ntfy header alias has a test. Every error code in api.md section 1.8 has a test.
+- Run only the tests for what you changed (`make test-changed` in the app, the touched files with
+  `npx vitest run <files>` in the server). The full suite runs once per merge, by the orchestrator.
 - UI is verified by screenshot. Attach one to the PR for any screen you touch.
 
 ## Code
@@ -29,9 +43,12 @@ Commitments made to Apple that no task may break: critical delivery defaults OFF
 
 ## Definition of done
 - The acceptance list in the task file passes.
-- `npm test` / `flutter test` / `npm run build` passes.
+- The touched tests, the analyzer or type check, and the build pass. The full suite is the
+  orchestrator's, once per merge.
 - PR description has: what was built, how to verify it by hand, screenshots for UI, suggested follow-ups.
 - Nothing outside the task's file scope was changed. If you had to, say why.
+- Your temp files are deleted, and the report ends with `agent-finish <branch>` output whose only
+  open line is the unmerged PR (workspace `AGENTS.md` rule 10).
 
 ## Running under /goal
 - Your task file ends with a `/goal` line. That line is your stopping condition. Nothing else is.
