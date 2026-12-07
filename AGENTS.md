@@ -27,6 +27,9 @@ write the test. Slow, noisy suites cost every agent on every run.
   timings, tests of generated code (`freezed`, JSON), getters, enum values or anything the
   analyzer already proves, tests that read repo source files, tests of dev-only screens and
   tools, tests that wait on real timers.
+  Exceptions: a check that keeps two copies in step where the compiler cannot (Dart and native
+  constants, the router and the link parser, translation tables), and the guard on an action that
+  cannot be undone, such as deleting an account.
 - One unit, one test file. Add cases to the unit's existing file. A new file only for a new unit.
 - A flaky test is fixed or deleted in the same branch that found it. Never rerun it until green.
 - Server: every state transition in the incident machine has a test using a fake clock. Every
