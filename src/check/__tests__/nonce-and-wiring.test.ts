@@ -1,14 +1,14 @@
 import { createHash, generateKeyPairSync } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { loadConfig, type Config } from "../../config.js";
-import type { ApnsTransport } from "../../push/apns.js";
+import type { ApnsTransport } from "../../push/apns-transport.js";
 import { ApnsProviderToken } from "../../push/apns-token.js";
 import type { PushSender } from "../../push/types.js";
 import { loggedPath } from "../../request-log.js";
 import { LOCAL_KEY, type Stats } from "../../stats/counters.js";
 import { DAY_S, WEEK_S, roundAfter, slotAtOrAfter, slotFor } from "../schedule.js";
 import { checksEnabled, createChecks } from "../startup.js";
-import { DAY, HOUR, T0, WEEK, addAccount, addDevice, config, database, enrolled, grantPack, lastCheckId, setTier, setup, FakeClock } from "./fakes.js";
+import { DAY, HOUR, T0, WEEK, addAccount, addDevice, config, database, enrolled, lastCheckId, setTier, setup, FakeClock } from "./fakes.js";
 
 afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
 

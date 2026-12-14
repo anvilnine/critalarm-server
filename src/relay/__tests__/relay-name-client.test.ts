@@ -72,6 +72,26 @@ describe("a topic with a relay name", () => {
     expect(pushes.map((push) => push.topic)).toEqual([relayName, relayName, "prod"]);
   });
 
+  it("recovers a rejected key then a topic mismatch before sending plain once", async () => {
+    const { client, event, pushes, relayName } = harness({
+      reply: (body, attempt) => {
+        if (body.topic !== "prod" && attempt === 1) return new Response(null, { status: 401 });
+        if (body.topic !== "prod" && attempt === 2) return Response.json({ error: "topic mismatch" }, { status: 403 });
+        return new Response(null, { status: 202 });
+      },
+    });
+    await client.forwardOne(event);
+    expect(pushes.map((push) => push.topic)).toEqual([relayName, relayName, relayName, "prod"]);
+  });
+
+  it("retains the first failure if both hashes fail", async () => {
+    const { client, event, pushes, relayName } = harness({
+      reply: (body) => new Response(null, { status: body.topic === "prod" ? 503 : 502 }),
+    });
+    await expect(client.forwardOne(event)).rejects.toThrow("relay push failed: 502");
+    expect(pushes.map((push) => push.topic)).toEqual([relayName, "prod"]);
+  });
+
   it("sends the plain push alone for a topic without a relay name", async () => {
     const { client, event, pushes, db } = harness({ plainHash: false });
     db.prepare("UPDATE topics SET relay_name = NULL").run();

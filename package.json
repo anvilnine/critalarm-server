@@ -13,9 +13,9 @@
   "scripts": {
     "dev": "tsx watch --env-file-if-exists=.env src/main.ts",
     "start": "tsx src/main.ts",
-    "build": "tsc --noEmit",
-    "type-check": "tsc --noEmit",
-    "typecheck": "tsc --noEmit",
+    "build": "npm run typecheck",
+    "type-check": "npm run typecheck",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.incident.json",
     "clean": "rm -rf dist",
     "test": "vitest run",
     "test:watch": "vitest",

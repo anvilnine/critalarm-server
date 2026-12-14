@@ -1,7 +1,7 @@
 import type Database from "better-sqlite3";
 import type { Clock } from "../incident/types.js";
 import type { DeliveryEvent } from "../domain-events.js";
-import type { PushSender } from "../push/types.js";
+import { pushAccepted, type PushSender } from "../push/types.js";
 
 // The two places the weekly check learns something from the rest of the
 // server. Neither imports the check store.
@@ -59,7 +59,7 @@ export function notingAlarmPushes(sender: PushSender, notes: AlarmNotes, clock: 
     async send(device, event) {
       const result = await sender.send(device, event);
       try {
-        if (ringingKinds.has(event.kind) && result.status >= 200 && result.status < 300 && !result.stale) notes.add(device.id, clock.now());
+        if (ringingKinds.has(event.kind) && pushAccepted(result)) notes.add(device.id, clock.now());
       } catch {
         // Never the alarm's problem.
       }

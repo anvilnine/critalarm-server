@@ -1,3 +1,4 @@
+import { insertMessage, MESSAGE_COLUMNS, messageRecord, type MessageRow } from "../store/messages.js";
 import type Database from "better-sqlite3";
 import type {
   Clock,
@@ -27,30 +28,20 @@ type IncidentRow = {
   max_ring_s: number;
 };
 
-type MessageRow = {
-  id: string;
-  topic_id: string;
-  incident_id: string | null;
-  title: string;
-  body: string;
-  priority: number;
-  tags: string;
-  click: string | null;
-  markdown: number;
-  created_at: number;
-};
-
 type ScopedIncidentRow = IncidentRow & {
   topic: string;
   topic_hash: string;
   base_url: string;
   critical: number;
   repeat_interval_s: number;
-  max_ring_s: number;
   desk_timer_s: number;
   incident_max_ring_s: number;
   relay_content?: "none" | "full";
 };
+
+const SCOPED_INCIDENT_COLUMNS = `i.id, i.topic_id, i.state, i.opened_at, i.acked_at, i.closed_at, i.last_message_at, i.updated_at,
+  i.max_ring_s AS incident_max_ring_s,
+  t.name AS topic, t.topic_hash, t.base_url, t.critical, t.repeat_interval_s, t.max_ring_s, t.desk_timer_s, t.relay_content`;
 
 export class IncidentConflictError extends Error {
   constructor() {
@@ -79,21 +70,6 @@ function incidentRecord(row: IncidentRow): IncidentRecord {
   };
 }
 
-function messageRecord(row: MessageRow): MessageRecord {
-  return {
-    id: row.id,
-    topicId: row.topic_id,
-    incidentId: row.incident_id,
-    title: row.title,
-    body: row.body,
-    priority: row.priority,
-    tags: JSON.parse(row.tags) as string[],
-    click: row.click,
-    markdown: row.markdown === 1,
-    createdAt: row.created_at,
-  };
-}
-
 export class IncidentService {
   constructor(
     private readonly db: Database.Database,
@@ -113,7 +89,7 @@ export class IncidentService {
           "SELECT id, topic_id, state, opened_at, acked_at, closed_at, last_message_at, updated_at, max_ring_s FROM incidents WHERE topic_id = ? AND state IN ('open', 'acked')",
         )
         .get(input.topicId) as IncidentRow | undefined;
-       const incident = existing ?? {
+      const incident = existing ?? {
         id: this.ids.incident(),
         topic_id: input.topicId,
         state: "open" as const,
@@ -141,37 +117,22 @@ export class IncidentService {
         incident.updated_at = now;
       }
 
-      const messageRow: MessageRow = {
+      const message: MessageRecord = {
         id: this.ids.message(),
-        topic_id: input.topicId,
-        incident_id: incident.id,
+        topicId: input.topicId,
+        incidentId: incident.id,
         title: input.message.title,
         body: input.message.body,
         priority: input.message.priority,
-        tags: JSON.stringify(input.message.tags),
+        tags: [...input.message.tags],
         click: input.message.click,
-        markdown: input.message.markdown ? 1 : 0,
-        created_at: now,
+        markdown: input.message.markdown,
+        createdAt: now,
       };
-      this.db
-        .prepare(
-          "INSERT INTO messages (id, topic_id, incident_id, title, body, priority, tags, click, markdown, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        )
-        .run(
-          messageRow.id,
-          messageRow.topic_id,
-          messageRow.incident_id,
-          messageRow.title,
-          messageRow.body,
-          messageRow.priority,
-          messageRow.tags,
-          messageRow.click,
-          messageRow.markdown,
-          messageRow.created_at,
-        );
+      insertMessage(this.db, message);
 
       return {
-        message: messageRecord(messageRow),
+        message,
         incident: incidentRecord(incident),
         events: [
           this.deliveryEvent(
@@ -180,7 +141,7 @@ export class IncidentService {
             input.topic,
             input.baseUrl,
             incident.id,
-            messageRow,
+            message,
             existing === undefined ? input.maxRingS : existing.max_ring_s,
             existing === undefined ? now + input.maxRingS : existing.opened_at + existing.max_ring_s,
             existing?.state !== "acked",
@@ -252,9 +213,7 @@ export class IncidentService {
     parameters.push(limit);
     const rows = this.db
       .prepare(
-        `SELECT i.id, i.topic_id, i.state, i.opened_at, i.acked_at, i.closed_at, i.last_message_at, i.updated_at,
-          t.name AS topic, t.topic_hash, t.base_url, t.critical, t.repeat_interval_s, t.max_ring_s, t.desk_timer_s, t.relay_content,
-          i.max_ring_s AS incident_max_ring_s
+        `SELECT ${SCOPED_INCIDENT_COLUMNS}
          FROM incidents i JOIN topics t ON t.id = i.topic_id
          WHERE ${clauses.join(" AND ")}
          ORDER BY i.opened_at DESC LIMIT ?`,
@@ -266,9 +225,7 @@ export class IncidentService {
   scanDue(): DeliveryEvent[] {
     const due = this.db
       .prepare(
-        `SELECT tm.id AS timer_id, tm.kind, tm.fire_at, i.id, i.topic_id, i.state, i.opened_at, i.acked_at, i.closed_at, i.last_message_at, i.updated_at,
-          i.max_ring_s AS incident_max_ring_s,
-          t.name AS topic, t.topic_hash, t.base_url, t.critical, t.repeat_interval_s, t.max_ring_s, t.desk_timer_s, t.relay_content
+        `SELECT tm.id AS timer_id, tm.kind, tm.fire_at, ${SCOPED_INCIDENT_COLUMNS}
          FROM timers tm JOIN incidents i ON i.id = tm.incident_id JOIN topics t ON t.id = i.topic_id
          WHERE tm.fire_at <= ?
          ORDER BY CASE tm.kind WHEN 'expire' THEN 0 WHEN 'desk' THEN 1 ELSE 2 END, tm.fire_at, tm.id`,
@@ -336,9 +293,9 @@ export class IncidentService {
   ): DeliveryEvent {
     const message = this.db
       .prepare(
-        "SELECT id, topic_id, incident_id, title, body, priority, tags, click, markdown, created_at FROM messages WHERE incident_id = ? ORDER BY created_at DESC, id DESC LIMIT 1",
+        "SELECT id, title, body FROM messages WHERE incident_id = ? ORDER BY created_at DESC, id DESC LIMIT 1",
       )
-      .get(incident.id) as MessageRow | undefined;
+      .get(incident.id) as Pick<MessageRecord, "id" | "title" | "body"> | undefined;
     return this.deliveryEvent(
       kind,
       incident.topic_hash,
@@ -359,7 +316,7 @@ export class IncidentService {
     topic: string,
     server: string,
     incidentId: string,
-    message: Pick<MessageRow, "id" | "title" | "body">,
+    message: Pick<MessageRecord, "id" | "title" | "body">,
     maxRingS: number,
     ringUntil: number | null,
     critical: boolean,
@@ -397,9 +354,7 @@ export class IncidentService {
   private scopedIncidentOrNull(accountId: string, incidentId: string): ScopedIncidentRow | null {
     const row = this.db
       .prepare(
-        `SELECT i.id, i.topic_id, i.state, i.opened_at, i.acked_at, i.closed_at, i.last_message_at, i.updated_at,
-          i.max_ring_s AS incident_max_ring_s,
-          t.name AS topic, t.topic_hash, t.base_url, t.critical, t.repeat_interval_s, t.max_ring_s, t.desk_timer_s, t.relay_content
+        `SELECT ${SCOPED_INCIDENT_COLUMNS}
          FROM incidents i JOIN topics t ON t.id = i.topic_id
         WHERE i.id = ? AND t.account_id = ?`,
       )
@@ -410,7 +365,7 @@ export class IncidentService {
   private withMessages(incident: ScopedIncidentRow): IncidentWithMessages {
     const messages = this.db
       .prepare(
-        "SELECT id, topic_id, incident_id, title, body, priority, tags, click, markdown, created_at FROM messages WHERE incident_id = ? ORDER BY created_at ASC, id ASC",
+        `SELECT ${MESSAGE_COLUMNS} FROM messages WHERE incident_id = ? ORDER BY created_at ASC, id ASC`,
       )
       .all(incident.id) as MessageRow[];
     return { ...incidentRecord(incident), topic: incident.topic, messages: messages.map(messageRecord) };

@@ -9,6 +9,18 @@ function setup(mode?: Config["mode"]){const db=openDatabase(":memory:");database
 describe("V1 topics",()=>{it("creates a private noncritical topic and only returns its token once",async()=>{const {app}=setup();const h={Authorization:"Bearer dv_a","content-type":"application/json"};const made=await app.request("/v1/topics",{method:"POST",headers:h,body:'{"name":"prod"}'});expect(made.status).toBe(201);expect(await made.json()).toMatchObject({name:"prod",critical:false,repeat_interval_s:30,max_ring_s:1800,desk_timer_s:600,relay_content:"none",token:expect.stringMatching(/^tk_/)});expect((await app.request("/v1/topics",{headers:h})).status).toBe(200);expect((await app.request("/v1/topics/prod",{method:"PATCH",headers:{Authorization:"Bearer dv_b","content-type":"application/json"},body:"{}"})).status).toBe(404)});});
 
 describe("topic mutations", () => {
+  it("allows unreadable optional token input but rejects it for a topic patch", async () => {
+    const { app } = setup();
+    const headers = { Authorization: "Bearer dv_a", "content-type": "application/json" };
+    await app.request("/v1/topics", { method: "POST", headers, body: '{"name":"prod"}' });
+    const extra = await app.request("/v1/topics/prod/tokens", { method: "POST", headers, body: "{" });
+    expect(extra.status).toBe(201);
+    expect(await extra.json()).toMatchObject({ name: "Token 2" });
+    const patch = (body: string) => app.request("/v1/topics/prod", { method: "PATCH", headers, body });
+    expect((await patch("{")).status).toBe(400);
+    expect((await patch("null")).status).toBe(404);
+  });
+
   it("patches owned settings and creates then deletes an opaque token", async () => {
     const {app} = setup(); const headers = { Authorization: "Bearer dv_a", "content-type": "application/json" };
     await app.request("/v1/topics", { method: "POST", headers, body: '{"name":"prod"}' });

@@ -131,7 +131,7 @@ describe("a device must still qualify when the bytes leave", () => {
         return new Response(null, { status: 200 });
       },
     });
-    const scheduler = new CheckScheduler(new CheckStore(harness.db, harness.clock, new Counters(harness.db, harness.clock)), { android: sender }, { notes: new AlarmNotes(alarmNoteWriter(harness.db)) });
+    const scheduler = new CheckScheduler(new CheckStore(harness.db, harness.clock, new Counters(harness.db, harness.clock)), { fcm: sender }, { notes: new AlarmNotes(alarmNoteWriter(harness.db)) });
     return { harness, scheduler, messages, tokenRequests: () => tokenRequests };
   }
 
@@ -210,7 +210,7 @@ describe("a pass has a budget", () => {
     let ms = 0;
     // Each send takes 20 seconds of wall time.
     harness.sender.reply = () => { ms += 20_000; return { outcome: "accepted", status: 200 }; };
-    const scheduler = new CheckScheduler(harness.store, { ios: harness.sender }, { budgetMs: 50_000, nowMs: () => ms });
+    const scheduler = new CheckScheduler(harness.store, { apns: harness.sender }, { budgetMs: 50_000, nowMs: () => ms });
     const order = () => harness.sender.sent.map((sent) => sent.target.pushToken.replace("push-", ""));
     expect(await scheduler.scan()).toBe(3);
     expect(order()).toEqual(["dev_a", "dev_b", "dev_c"]);
@@ -226,7 +226,7 @@ describe("a pass has a budget", () => {
     await harness.api.enable("dev_a");
     await harness.api.enable("dev_b");
     const sender = new FcmCheckSender({ projectId: "p", clientEmail: "e", privateKey: rsa.privateKey, tokenUrl: "https://oauth.example.test/token", clock: harness.clock, timeoutMs: 20, fetch: () => new Promise<Response>(() => {}) });
-    const scheduler = new CheckScheduler(harness.store, { android: sender });
+    const scheduler = new CheckScheduler(harness.store, { fcm: sender });
     expect(await scheduler.scan()).toBe(2);
     expect(harness.db.prepare("SELECT attempt, outcome FROM check_attempts ORDER BY round_id").all()).toEqual([{ attempt: 1, outcome: "failed" }, { attempt: 1, outcome: "failed" }]);
     // The next pass is free to run.

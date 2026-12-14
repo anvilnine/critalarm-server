@@ -1,7 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { createRelayRouter } from "../router.js";
-import { relayKeyHash } from "../client.js";
-import { topicHash } from "../hash.js";
+import { relayKeyHash, topicHash } from "../hash.js";
 import { Counters } from "../../stats/counters.js";
 import { openDatabase } from "../../store/database.js";
 import { migrate } from "../../store/migrations.js";

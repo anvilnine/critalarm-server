@@ -1,0 +1,6 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": { "composite": true },
+  "include": ["src/incident/**/*.ts", "src/domain-events.ts", "src/store/messages.ts"],
+  "exclude": ["src/**/__tests__"]
+}

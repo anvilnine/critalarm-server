@@ -1,10 +1,9 @@
-import type { DispatchResult } from "../domain-events.js";
-import type { DeliveryEvent } from "./types.js";
+import type { Dispatch } from "../domain-events.js";
 import { IncidentService } from "./service.js";
 
 export function startTimerScanner(
   service: IncidentService,
-  dispatch: (events: readonly DeliveryEvent[]) => Promise<DispatchResult | void>,
+  dispatch: Dispatch,
   intervalMs = 5_000,
 ): () => void {
   const timer = setInterval(() => {

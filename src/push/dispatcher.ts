@@ -1,7 +1,8 @@
 import type Database from "better-sqlite3";
 import { isStateKind, type DeliveryEvent, type DispatchResult } from "../domain-events.js";
-import type { Clock } from "../incident/types.js";
-import { alarmTokenKindSql, usesApns, type Platform } from "../platform.js";
+import type { Clock, IncidentState } from "../incident/types.js";
+import { alarmTokenKind, alarmTokenKindSql, usesApns, type Platform } from "../platform.js";
+import { pushAccepted } from "./types.js";
 import type { ApnsEnvironment, LiveActivityPush, LiveActivitySender, PushDevice, PushResult, PushSender } from "./types.js";
 
 type DeviceRow = {
@@ -14,7 +15,7 @@ type DeviceRow = {
 
 type Tally = { delivered: number; failed: number };
 
-type IncidentStateRow = { state: "open" | "acked" | "closed" | "expired"; opened_at: number };
+type IncidentStateRow = { state: IncidentState; opened_at: number };
 
 // A Live Activity token plus the Apple host its device is known to be on, so
 // the sender does not have to guess for it the way it does for a new device.
@@ -28,7 +29,7 @@ export interface PushDispatchers {
 
 // api.md §5.3. open starts an activity, the four state changes update or end
 // one, and the rest only ring the alarm. ack, close and expire never ring.
-const liveActivityEvent: Partial<Record<DeliveryEvent["kind"], "start" | "update" | "end">> = {
+const liveActivityEvent: Partial<Record<DeliveryEvent["kind"], LiveActivityPush["event"]>> = {
   open: "start",
   reopen: "update",
   ack: "update",
@@ -75,14 +76,14 @@ export class PushDispatcher {
     for (const device of devices) {
       let result: PushResult;
       try {
-        result = await this.senderFor(device).send(device, event);
+        result = await this.senders[alarmTokenKind(device.platform)].send(device, event);
       } catch (error: unknown) {
         tally.failed += 1;
         console.error(JSON.stringify({ event: "push_send_failed", device_id: device.id, platform: device.platform, kind: event.kind, error: errorText(error) }));
         continue;
       }
       this.rememberApnsEnvironment(device, result);
-      if (result.status >= 200 && result.status < 300 && !result.stale) tally.delivered += 1;
+      if (pushAccepted(result)) tally.delivered += 1;
       if (usesApns(device.platform) && result.stale) {
         this.db
           .prepare("UPDATE devices SET push_token = '' WHERE id = ? AND push_token = ?")
@@ -145,7 +146,7 @@ export class PushDispatcher {
   // already running for this incident, wherever it is. A Mac has no Live
   // Activity (api.md §5.1), so a token row on one is never used, however it
   // got there.
-  private liveActivityTokens(action: "start" | "update" | "end", event: DeliveryEvent, accountId: string): LiveActivityTarget[] {
+  private liveActivityTokens(action: LiveActivityPush["event"], event: DeliveryEvent, accountId: string): LiveActivityTarget[] {
     if (action === "start") {
       const deviceIds = this.subscribedDevices(event.topicHash, accountId).map((device) => device.id);
       if (deviceIds.length === 0) return [];
@@ -200,13 +201,9 @@ export class PushDispatcher {
       ...(row.apns_environment === null ? {} : { apnsEnvironment: row.apns_environment }),
     }));
   }
-
-  private senderFor(device: PushDevice): PushSender {
-    return usesApns(device.platform) ? this.senders.apns : this.senders.fcm;
-  }
 }
 
-function fallbackState(kind: DeliveryEvent["kind"]): "open" | "acked" | "closed" | "expired" {
+function fallbackState(kind: DeliveryEvent["kind"]): IncidentState {
   if (kind === "ack") return "acked";
   if (kind === "close") return "closed";
   if (kind === "expire") return "expired";

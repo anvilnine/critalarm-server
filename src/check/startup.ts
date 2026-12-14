@@ -1,7 +1,7 @@
 import type Database from "better-sqlite3";
 import type { Config } from "../config.js";
 import type { Clock } from "../incident/types.js";
-import type { ApnsTransport } from "../push/apns.js";
+import type { ApnsTransport } from "../push/apns-transport.js";
 import { ApnsCheckSender, FcmCheckSender } from "../push/check.js";
 import type { PushFetch, PushSender } from "../push/types.js";
 import type { ApnsProviderToken } from "../push/apns-token.js";
@@ -43,10 +43,15 @@ export function checksEnabled(config: Config): boolean {
 
 export function createChecks(config: Config, deps: ChecksDependencies): Checks {
   if (!checksEnabled(config)) return { enabled: false, noting: (sender) => sender, start: () => () => {} };
-  const apns = config.apns === undefined ? undefined : new ApnsCheckSender({ ...config.apns, clock: deps.clock, ...(deps.apnsToken === undefined ? {} : { providerToken: deps.apnsToken }), ...(deps.apnsTransport === undefined ? {} : { transport: deps.apnsTransport }) });
+  const apns = config.apns === undefined ? undefined : new ApnsCheckSender({
+    ...config.apns,
+    clock: deps.clock,
+    ...(deps.apnsToken === undefined ? {} : { providerToken: deps.apnsToken }),
+    ...(deps.apnsTransport === undefined ? {} : { transport: deps.apnsTransport }),
+  });
   const senders: CheckSenders = {
-    ...(apns === undefined ? {} : { ios: apns }),
-    ...(config.fcm === undefined ? {} : { android: new FcmCheckSender({ ...config.fcm, clock: deps.clock, fetch: deps.fetch }) }),
+    ...(apns === undefined ? {} : { apns }),
+    ...(config.fcm === undefined ? {} : { fcm: new FcmCheckSender({ ...config.fcm, clock: deps.clock, fetch: deps.fetch }) }),
   };
   // The store reads the account's tier from the database each time it needs
   // it, so it is told nothing about billing here.

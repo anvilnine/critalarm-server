@@ -54,6 +54,7 @@ describe("ntfy poll", () => {
     add("m_boundary", 400);
     add("m_new", 996);
     expect((await ndjson(await app.request("/prod/json?poll=1&since=995", { headers }))).map((message) => message.id)).toEqual(["m_new"]);
+    expect((await ndjson(await app.request("/prod/json?poll=1&since=400", { headers }))).map((message) => message.id)).toEqual(["m_new"]);
     expect((await ndjson(await app.request("/prod/json?poll=1&since=10m", { headers }))).map((message) => message.id)).toEqual(["m_boundary", "m_new"]);
   });
 
@@ -63,6 +64,14 @@ describe("ntfy poll", () => {
     add("m_b", 800);
     add("m_c", 801);
     expect((await ndjson(await app.request("/prod/json?poll=1&since=m_a", { headers }))).map((message) => message.id)).toEqual(["m_b", "m_c"]);
+  });
+
+  it("returns no history for an unknown message id", async () => {
+    const { add, app } = setup();
+    add("m_a", 800);
+    const response = await app.request("/prod/json?poll=1&since=m_unknown", { headers });
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe("");
   });
 
   it("uses insertion order for same-second message boundaries", async () => {

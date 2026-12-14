@@ -1,5 +1,4 @@
 import type Database from "better-sqlite3";
-import type { Hono } from "hono";
 import type { Clock } from "../incident/types.js";
 import type { BillingReads } from "./billing-reads.js";
 import type { ShadowReads } from "./billing-shadow.js";
@@ -54,5 +53,3 @@ export interface TierDependencies {
 export type StoreReads =
   | { mode: "on"; reads: BillingReads }
   | { mode: "shadow"; shadow: ShadowReads };
-
-export type TierRouter = Hono;

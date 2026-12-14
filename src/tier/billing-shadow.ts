@@ -1,7 +1,7 @@
 import type Database from "better-sqlite3";
 import type { Clock } from "../incident/types.js";
 import { readStore, viewEntitlements, type StoreReadConfig } from "./entitlement-read.js";
-import { isHigherTier } from "./revenuecat.js";
+import { isHigherTier } from "./account-tier.js";
 import type { Tier } from "./types.js";
 
 // The step before reading is switched on. Every write stays on the event path.

@@ -4,7 +4,8 @@ import type Database from "better-sqlite3";
 import type { Hono } from "hono";
 import { openDatabase } from "../../store/database.js";
 import { migrate } from "../../store/migrations.js";
-import { CapError, registerDevice } from "../devices.js";
+import { CapError } from "../caps.js";
+import { registerDevice } from "../devices.js";
 import { createTierRouter } from "../router.js";
 import type { TierDependencies } from "../types.js";
 

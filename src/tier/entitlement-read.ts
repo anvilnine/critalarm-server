@@ -1,7 +1,7 @@
 import type { Clock } from "../incident/types.js";
 import type { PackId } from "./packs.js";
 import { API_ORIGIN, MAX_PAGES, activeEntitlementsSchema, type ActiveEntitlement } from "./reconcile.js";
-import { isHigherTier } from "./revenuecat.js";
+import { isHigherTier } from "./account-tier.js";
 import type { Tier } from "./types.js";
 
 // api.md §4.3. One read of one customer's active entitlements, and what that

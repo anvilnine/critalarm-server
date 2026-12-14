@@ -1,9 +1,9 @@
 import { z } from "zod";
 import { authenticateAccountJoin, authenticateDevice, credentialHash } from "./auth.js";
 import { fcmTokenSchema, pushTokenSchemaFor, setAlarmToken } from "./device-tokens.js";
-import { capsFor } from "./caps.js";
+import { CapError, capsFor } from "./caps.js";
 import { sweepDeviceIntoTopics } from "./subscriptions.js";
-import type { AccountContext, TierDependencies } from "./types.js";
+import type { AccountContext, Tier, TierDependencies } from "./types.js";
 import { checkDueAfterNewToken } from "../check/device-hooks.js";
 import { platforms, type Platform } from "../platform.js";
 
@@ -30,20 +30,14 @@ export const subscriptionSchema = z.object({
   topic_hash: z.string().regex(/^[0-9a-f]{64}$/),
 });
 
-type DeviceAccountRow = { account_id: string; tier: "free" | "relay" | "hosted" };
-
-export class CapError extends Error {
-  constructor(readonly cap: "devices" | "p4_daily") {
-    super("cap");
-  }
-}
+type DeviceAccountRow = { account_id: string; tier: Tier };
 
 export function accountForContext(deps: TierDependencies, context: AccountContext): DeviceAccountRow | null {
   const account = deps.db.prepare("SELECT devices.account_id, accounts.tier FROM devices JOIN accounts ON accounts.id = devices.account_id WHERE devices.id = ? AND devices.account_id = ?").get(context.deviceId, context.accountId) as DeviceAccountRow | undefined;
   return account ?? null;
 }
 
-function insertDeviceForAccount(deps: TierDependencies, input: z.infer<typeof registrationSchema>, accountId: string, tier: "free" | "relay" | "hosted"): string {
+function insertDeviceForAccount(deps: TierDependencies, input: z.infer<typeof registrationSchema>, accountId: string, tier: Tier): string {
   const count = deps.db.prepare("SELECT COUNT(*) AS count FROM devices WHERE account_id = ?").get(accountId) as { count: number };
   if (count.count >= capsFor(tier).devices) throw new CapError("devices");
   const token = deps.ids.deviceToken();
@@ -53,7 +47,7 @@ function insertDeviceForAccount(deps: TierDependencies, input: z.infer<typeof re
   return token;
 }
 
-export function registerDevice(deps: TierDependencies, input: z.infer<typeof registrationSchema>, bearer: string | undefined, accountContext?: AccountContext, joinBearer?: string): { deviceToken?: string; accountJoinToken?: string; accountId: string; tier: "free" | "relay" | "hosted" } {
+export function registerDevice(deps: TierDependencies, input: z.infer<typeof registrationSchema>, bearer: string | undefined, accountContext?: AccountContext, joinBearer?: string): { deviceToken?: string; accountJoinToken?: string; accountId: string; tier: Tier } {
   const existing = deps.db.prepare("SELECT id FROM devices WHERE id = ?").get(input.device_id) as { id: string } | undefined;
   if (existing !== undefined) {
     const account = updateDevice(deps, input.device_id, input, bearer, input.platform);
