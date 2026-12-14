@@ -1,12 +1,8 @@
 import { createHash } from "node:crypto";
 import type Database from "better-sqlite3";
-import type { Hono } from "hono";
-import { z } from "zod";
 import { dateMillis, type IdentityResolver } from "../auth/identity.js";
 import type { TokenRevoker } from "../auth/revoke.js";
 import type { Clock } from "../incident/types.js";
-import { textBody } from "../body-limit.js";
-import type { V1Env } from "./auth.js";
 import { accountFamily, accountIdentities, liveAccount, openIncident } from "./accounts.js";
 
 // api.md §3.7, the ways to sign in that an account holds. One row per provider
@@ -19,8 +15,6 @@ import { accountFamily, accountIdentities, liveAccount, openIncident } from "./a
 export const RECENT_SIGN_IN_SECONDS = 300;
 
 const APPLE_RELAY_DOMAIN = "privaterelay.appleid.com";
-
-export const removeSchema = z.object({ identity_token: z.string().optional() });
 
 type SignInRow = { rowId: string; providerId: "apple" | "google"; createdAt: string | number | null; email: string; userId: string; linkedAt: number };
 
@@ -167,29 +161,4 @@ export async function removeIdentity(db: Database.Database, clock: Clock, identi
     }
   })();
   return { status: 204 };
-}
-
-type IdentityDeps = { db: Database.Database; clock: Clock; identities: IdentityResolver; revoke: TokenRevoker };
-
-// Mounted by mountAccountRoutes, after it has put the dv_ middleware on both
-// paths, and never in selfhosted mode, where both answer 501 there.
-export function mountIdentityRoutes(r: Hono<V1Env>, deps: IdentityDeps): void {
-  r.get("/v1/account/identities", (c) => c.json(listIdentities(deps.db, deps.identities, c.get("account").accountId, c.req.header("X-Identity-Token"))));
-
-  r.delete("/v1/account/identities/:id", async (c) => {
-    // A missing body is a missing identity_token, which the contract answers
-    // with 401, so an empty request is not a 400.
-    let raw: string;
-    try { raw = await textBody(c.req.raw); } catch { return c.json({ error: "invalid request" }, 400); }
-    let identityToken: string | undefined;
-    if (raw.trim() !== "") {
-      let body: unknown;
-      try { body = JSON.parse(raw); } catch { return c.json({ error: "invalid request" }, 400); }
-      const parsed = removeSchema.safeParse(body);
-      if (!parsed.success) return c.json({ error: "invalid request" }, 400);
-      identityToken = parsed.data.identity_token;
-    }
-    const result = await removeIdentity(deps.db, deps.clock, deps.identities, deps.revoke, c.get("account").accountId, identityToken, c.req.param("id"));
-    return result.status === 204 ? c.body(null, 204) : c.json(result.body, result.status);
-  });
 }

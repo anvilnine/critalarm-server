@@ -9,7 +9,7 @@ import type { DispatchResult } from "../domain-events.js";
 import { PublishService } from "../ingress/service.js";
 import type { TopicRecord } from "../ingress/types.js";
 import { requireDevice, type V1Env } from "./auth.js";
-import { mountAccountRoutes } from "./accounts.js";
+import { mountAccountRoutes } from "./account-routes.js";
 import { mountCancelAnswerRoute } from "./cancel-answers.js";
 import { sessionIdentityResolver, type IdentityResolver } from "../auth/identity.js";
 import { providerTokenRevoker, type TokenRevoker } from "../auth/revoke.js";

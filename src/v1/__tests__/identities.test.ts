@@ -485,7 +485,7 @@ describe("rule 5, DELETE /v1/account/identities/{identity_id}", () => {
     const id = await idOf(app, "dv_a", "two@icloud.com");
     expect((await remove(app, "dv_a", id)).status).toBe(401);
     expect((await remove(app, "dv_a", id, {})).status).toBe(401);
-    for (const token of ["nope", "sess_1_expired", "sess_x"]) {
+    for (const token of ["", "nope", "sess_1_expired", "sess_x"]) {
       expect([token, (await remove(app, "dv_a", id, { identity_token: token })).status]).toEqual([token, 401]);
     }
     expect((await remove(app, "dv_nope", id, { identity_token: "sess_1" })).status).toBe(401);
