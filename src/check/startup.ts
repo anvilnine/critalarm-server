@@ -1,7 +1,7 @@
 import type Database from "better-sqlite3";
 import type { Config } from "../config.js";
 import type { Clock } from "../incident/types.js";
-import type { ApnsTransport } from "../push/apns.js";
+import type { ApnsTransport } from "../push/apns-transport.js";
 import { ApnsCheckSender, FcmCheckSender } from "../push/check.js";
 import type { PushFetch, PushSender } from "../push/types.js";
 import type { ApnsProviderToken } from "../push/apns-token.js";

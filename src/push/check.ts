@@ -1,18 +1,16 @@
-import type { Clock } from "../incident/types.js";
 import type { Platform } from "../platform.js";
-import { apnsEndpoint, Http2ApnsTransport, type ApnsTransport } from "./apns.js";
+import type { ApnsSenderOptions } from "./apns.js";
+import { ApnsTransports } from "./apns-transport.js";
 import { ApnsProviderToken } from "./apns-token.js";
-import { signJwt } from "./jwt.js";
-import type { ApnsEnvironment, PrivateKey, PushFetch } from "./types.js";
+import { fcmSendRequest, fcmTokenRequest, readFcmToken, type FcmSenderOptions, type FcmToken } from "./fcm-requests.js";
+import type { ApnsEnvironment } from "./types.js";
 
 // api.md §5.4. The weekly check push, for APNs and for FCM.
 //
-// This file builds its own headers and its own payloads and does not call the
-// alarm senders. No alarm type comes in here, so nothing in it can pick up an
-// alert, a sound or a collapse id from one. It keeps its own connections, so a
-// check that times out tears down a connection no alarm is using. The APNs
-// provider token is the one thing it shares with the alarm sender, because
-// Apple counts tokens per signing key.
+// Checks build their own payloads so they cannot inherit an alert, sound or
+// collapse id from an alarm. Each sender owns its connections and FCM token
+// cache. The APNs provider token is shared because Apple counts tokens per
+// signing key.
 //
 // Every call to a provider has a time limit. A call that does not answer in
 // time is a failed attempt, and the scan moves on.
@@ -104,19 +102,7 @@ export function fcmCheckMessage(pushToken: string, push: CheckPush): Record<stri
   };
 }
 
-export interface ApnsCheckSenderOptions {
-  clock: Clock;
-  teamId: string;
-  keyId: string;
-  privateKey: PrivateKey;
-  bundleId: string;
-  // Where to start when the device's own host is not known.
-  environment: ApnsEnvironment;
-  // The seam the tests replace.
-  transport?: (authority: string) => ApnsTransport;
-  // The provider token the alarm sender holds. Given, this sender uses it and
-  // signs none of its own.
-  providerToken?: ApnsProviderToken;
+export interface ApnsCheckSenderOptions extends ApnsSenderOptions {
   timeoutMs?: number;
 }
 
@@ -125,10 +111,11 @@ export class ApnsCheckSender implements CheckSender {
   private readonly timeoutMs: number;
   // Opened on the first check and not before, so a relay with no enrolled
   // device never dials Apple for this.
-  private readonly transports = new Map<ApnsEnvironment, ApnsTransport>();
+  private readonly transports: ApnsTransports;
 
   constructor(private readonly options: ApnsCheckSenderOptions) {
     this.providerToken = options.providerToken ?? new ApnsProviderToken(options);
+    this.transports = new ApnsTransports(options);
     this.timeoutMs = options.timeoutMs ?? CHECK_TIMEOUT_MS;
   }
 
@@ -143,14 +130,14 @@ export class ApnsCheckSender implements CheckSender {
     const environment = target.apnsEnvironment ?? this.options.environment;
     try {
       if (!wanted(stillWanted)) return cancelled;
-      const first = await within(this.transportFor(environment).send(path, headers, body), this.timeoutMs);
+      const first = await within(this.transports.get(environment).send(path, headers, body), this.timeoutMs);
       if (!badDeviceToken(first.status, first.body)) return answer(first.status, first.body);
       // A token minted by the other kind of build lives on the other host.
       // Apple refused the first request, so asking the other host once cannot
       // deliver the push twice.
       const other: ApnsEnvironment = environment === "sandbox" ? "production" : "sandbox";
       if (!wanted(stillWanted)) return cancelled;
-      const second = await within(this.transportFor(other).send(path, headers, body), this.timeoutMs);
+      const second = await within(this.transports.get(other).send(path, headers, body), this.timeoutMs);
       return answer(second.status, second.body);
     } catch (error: unknown) {
       // No path, no headers and no body in the line: the path carries the push
@@ -161,16 +148,7 @@ export class ApnsCheckSender implements CheckSender {
   }
 
   close(): void {
-    for (const transport of this.transports.values()) transport.close();
-  }
-
-  private transportFor(environment: ApnsEnvironment): ApnsTransport {
-    const existing = this.transports.get(environment);
-    if (existing !== undefined) return existing;
-    const authority = apnsEndpoint(environment);
-    const created = this.options.transport === undefined ? new Http2ApnsTransport(authority) : this.options.transport(authority);
-    this.transports.set(environment, created);
-    return created;
+    this.transports.close();
   }
 }
 
@@ -196,21 +174,11 @@ function answer(status: number, body: string): CheckAnswer {
   return { outcome: "failed", status };
 }
 
-export interface FcmCheckSenderOptions {
-  clock: Clock;
-  fetch: PushFetch;
-  projectId: string;
-  clientEmail: string;
-  privateKey: PrivateKey;
-  tokenUrl: string;
-  timeoutMs?: number;
-}
-
 export class FcmCheckSender implements CheckSender {
-  private cachedToken: { value: string; expiresAt: number } | null = null;
+  private cachedToken: FcmToken | null = null;
   private readonly timeoutMs: number;
 
-  constructor(private readonly options: FcmCheckSenderOptions) {
+  constructor(private readonly options: FcmSenderOptions) {
     this.timeoutMs = options.timeoutMs ?? CHECK_TIMEOUT_MS;
   }
 
@@ -231,12 +199,7 @@ export class FcmCheckSender implements CheckSender {
   // The request and the reading of its answer, under one time limit.
   private async post(token: string, target: CheckTarget, push: CheckPush): Promise<CheckAnswer> {
     const response = await this.options.fetch(
-      new Request(`https://fcm.googleapis.com/v1/projects/${encodeURIComponent(this.options.projectId)}/messages:send`, {
-        method: "POST",
-        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-        body: JSON.stringify(fcmCheckMessage(target.pushToken, push)),
-        signal: AbortSignal.timeout(this.timeoutMs),
-      }),
+      fcmSendRequest(this.options.projectId, token, fcmCheckMessage(target.pushToken, push), this.timeoutMs),
     );
     if (response.ok) return { outcome: "accepted", status: response.status };
     // Only an answer that names the token as unregistered is a refused token.
@@ -248,26 +211,13 @@ export class FcmCheckSender implements CheckSender {
 
   private async accessToken(): Promise<string | null> {
     const now = this.options.clock.now();
-    if (this.cachedToken !== null && now < this.cachedToken.expiresAt - 60) return this.cachedToken.value;
-    const assertion = signJwt(
-      { alg: "RS256", typ: "JWT" },
-      { iss: this.options.clientEmail, sub: this.options.clientEmail, aud: this.options.tokenUrl, scope: "https://www.googleapis.com/auth/firebase.messaging", iat: now, exp: now + 3_600 },
-      this.options.privateKey,
-      "RS256",
-    );
-    const response = await this.options.fetch(
-      new Request(this.options.tokenUrl, {
-        method: "POST",
-        headers: { "content-type": "application/x-www-form-urlencoded;charset=UTF-8" },
-        body: new URLSearchParams({ grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer", assertion }),
-        signal: AbortSignal.timeout(this.timeoutMs),
-      }),
-    );
+    if (this.cachedToken !== null && now < this.cachedToken.refreshAt) return this.cachedToken.value;
+    const response = await this.options.fetch(fcmTokenRequest(this.options, now, this.timeoutMs));
     if (!response.ok) return null;
-    const body = await response.json().catch(() => null) as { access_token?: unknown; expires_in?: unknown } | null;
-    if (body === null || typeof body.access_token !== "string" || typeof body.expires_in !== "number") return null;
-    this.cachedToken = { value: body.access_token, expiresAt: now + body.expires_in };
-    return body.access_token;
+    const token = readFcmToken(await response.json().catch(() => null), now);
+    if (token === null) return null;
+    this.cachedToken = token;
+    return token.value;
   }
 }
 

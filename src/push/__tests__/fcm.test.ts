@@ -185,6 +185,25 @@ describe("FcmSender", () => {
       },
     });
   });
+  it("reports the token exchange error code and attempts a fresh exchange on the next alarm", async () => {
+    const requests: string[] = [];
+    const tokenUrl = "https://critalarm.app/token";
+    const sender = new FcmSender({
+      projectId: "p", clientEmail: "e", privateKey, tokenUrl,
+      clock: { now: () => 1_000 },
+      fetch: async (request) => {
+        requests.push(request.url);
+        if (requests.length === 1) return Response.json({ error: { code: 403 } }, { status: 400 });
+        if (request.url === tokenUrl) return Response.json({ access_token: "new", expires_in: 3600 });
+        return new Response(null, { status: 200 });
+      },
+    });
+    expect(await sender.send(device, event())).toEqual({ status: 403, stale: false });
+    expect(await sender.send(device, event())).toEqual({ status: 200, stale: false });
+    expect(requests.slice(0, 2)).toEqual([tokenUrl, tokenUrl]);
+    expect(requests).toHaveLength(3);
+  });
+
   // A request that is never answered. It settles only when its signal fires,
   // which is what the real fetch does with a connection that went quiet.
   const neverAnswers = (request: Request) => new Promise<Response>((_resolve, reject) => {

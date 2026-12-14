@@ -1,7 +1,7 @@
 import { generateKeyPairSync, verify } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import { ApnsSender } from "../apns.js";
-import type { ApnsTransport, ApnsTransportResponse } from "../apns.js";
+import type { ApnsTransport, ApnsTransportResponse } from "../apns-transport.js";
 import type { PushDevice } from "../types.js";
 import type { DeliveryEvent } from "../../domain-events.js";
 

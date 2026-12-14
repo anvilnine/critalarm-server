@@ -1,6 +1,7 @@
 import { generateKeyPairSync, verify } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ApnsSender, type ApnsTransport, type ApnsTransportResponse } from "../apns.js";
+import { ApnsSender } from "../apns.js";
+import type { ApnsTransport, ApnsTransportResponse } from "../apns-transport.js";
 import { ApnsProviderToken } from "../apns-token.js";
 import { ApnsCheckSender, FcmCheckSender, apnsCheckHeaders, apnsCheckPayload, fcmCheckMessage } from "../check.js";
 
@@ -271,6 +272,26 @@ describe("the FCM check push", () => {
       const { sender } = fcm(body as () => Response);
       expect(await sender.sendCheck({ platform: "android", pushToken: "t" }, push)).toEqual({ outcome: "failed", status: 404 });
     }
+  });
+
+  it("never sends a check after a rejected or malformed token exchange", async () => {
+    const denied = Response.json({ error: { code: 403 } }, { status: 400 });
+    const replies = [denied, Response.json({ access_token: "bad", expires_in: "3600" })];
+    const tokenUrl = "https://critalarm.app/token";
+    const requests: string[] = [];
+    const sender = new FcmCheckSender({
+      projectId: "p", clientEmail: "e", privateKey: rsa.privateKey, tokenUrl,
+      clock: { now: () => 1_000 },
+      fetch: async (request) => {
+        requests.push(request.url);
+        return replies.shift() ?? new Response();
+      },
+    });
+    const target = { platform: "android", pushToken: "t" } as const;
+    expect(await sender.sendCheck(target, push)).toEqual({ outcome: "failed", status: 0 });
+    expect(denied.bodyUsed).toBe(false);
+    expect(await sender.sendCheck(target, push)).toEqual({ outcome: "failed", status: 0 });
+    expect(requests).toEqual([tokenUrl, tokenUrl]);
   });
 
   it("gives up on a token request that never settles", async () => {

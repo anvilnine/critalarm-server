@@ -8,7 +8,7 @@ import { openDatabase } from "../../store/database.js";
 import { migrate } from "../../store/migrations.js";
 import type { DeliveryEvent } from "../../incident/types.js";
 import { ApnsSender } from "../../push/apns.js";
-import type { ApnsTransport } from "../../push/apns.js";
+import type { ApnsTransport } from "../../push/apns-transport.js";
 import { FcmSender } from "../../push/fcm.js";
 import { PushDispatcher } from "../../push/dispatcher.js";
 

@@ -1,7 +1,7 @@
 import { createHash, generateKeyPairSync } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { loadConfig, type Config } from "../../config.js";
-import type { ApnsTransport } from "../../push/apns.js";
+import type { ApnsTransport } from "../../push/apns-transport.js";
 import { ApnsProviderToken } from "../../push/apns-token.js";
 import type { PushSender } from "../../push/types.js";
 import { loggedPath } from "../../request-log.js";

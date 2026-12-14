@@ -1,7 +1,7 @@
 import { generateKeyPairSync } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Config } from "../../config.js";
-import type { ApnsTransport } from "../../push/apns.js";
+import type { ApnsTransport } from "../../push/apns-transport.js";
 import { Counters } from "../../stats/counters.js";
 import { AlarmNotes, alarmNoteWriter } from "../device-hooks.js";
 import { CheckScheduler } from "../scheduler.js";

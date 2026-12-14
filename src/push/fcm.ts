@@ -1,8 +1,6 @@
 import { isStateKind, type DeliveryEvent } from "../domain-events.js";
-import { signJwt } from "./jwt.js";
-import type { PrivateKey, PushDevice, PushResult, PushSender, SenderDependencies } from "./types.js";
-
-const firebaseScope = "https://www.googleapis.com/auth/firebase.messaging";
+import { fcmSendRequest, fcmTokenRequest, readFcmToken, type FcmSenderOptions, type FcmToken } from "./fcm-requests.js";
+import type { PushDevice, PushResult, PushSender } from "./types.js";
 
 // How long Google gets to answer the token exchange or one send. The same 10
 // seconds the weekly check gives it (push/check.ts). Without a limit a
@@ -12,22 +10,11 @@ const firebaseScope = "https://www.googleapis.com/auth/firebase.messaging";
 // moves on to the next device, the same as any other transport error.
 export const FCM_TIMEOUT_MS = 10_000;
 
-export interface FcmSenderOptions extends SenderDependencies {
-  projectId: string;
-  clientEmail: string;
-  privateKey: PrivateKey;
-  tokenUrl: string;
-  // Tests shorten it. Production leaves it unset and gets FCM_TIMEOUT_MS.
-  timeoutMs?: number;
-}
-
-type CachedToken = { value: string; expiresAt: number };
-type TokenResult = { token: string } | { status: number };
-type FcmTokenResponse = { access_token: string; expires_in: number };
+type TokenResult = FcmToken | { status: number };
 type FcmErrorResponse = { error: { code?: number; status?: string; message?: string } };
 
 export class FcmSender implements PushSender {
-  private cachedToken: CachedToken | null = null;
+  private cachedToken: FcmToken | null = null;
 
   constructor(private readonly options: FcmSenderOptions) {}
 
@@ -37,57 +24,25 @@ export class FcmSender implements PushSender {
       return { status: token.status, stale: false };
     }
     const response = await this.options.fetch(
-      new Request(`https://fcm.googleapis.com/v1/projects/${encodeURIComponent(this.options.projectId)}/messages:send`, {
-        method: "POST",
-        headers: {
-          authorization: `Bearer ${token.token}`,
-          "content-type": "application/json",
-        },
-        body: JSON.stringify(fcmPayload(device, event)),
-        signal: AbortSignal.timeout(this.options.timeoutMs ?? FCM_TIMEOUT_MS),
-      }),
+      fcmSendRequest(this.options.projectId, token.value, fcmPayload(device, event), this.options.timeoutMs ?? FCM_TIMEOUT_MS),
     );
     return { status: response.status, stale: false };
   }
 
   private async accessToken(): Promise<TokenResult> {
     const now = this.options.clock.now();
-    if (this.cachedToken !== null && now < this.cachedToken.expiresAt - 60) {
-      return { token: this.cachedToken.value };
+    if (this.cachedToken !== null && now < this.cachedToken.refreshAt) {
+      return this.cachedToken;
     }
-    const assertion = signJwt(
-      { alg: "RS256", typ: "JWT" },
-      {
-        iss: this.options.clientEmail,
-        sub: this.options.clientEmail,
-        aud: this.options.tokenUrl,
-        scope: firebaseScope,
-        iat: now,
-        exp: now + 3_600,
-      },
-      this.options.privateKey,
-      "RS256",
-    );
-    const response = await this.options.fetch(
-      new Request(this.options.tokenUrl, {
-        method: "POST",
-        headers: { "content-type": "application/x-www-form-urlencoded;charset=UTF-8" },
-        body: new URLSearchParams({
-          grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
-          assertion,
-        }),
-        signal: AbortSignal.timeout(this.options.timeoutMs ?? FCM_TIMEOUT_MS),
-      }),
-    );
+    const response = await this.options.fetch(fcmTokenRequest(this.options, now, this.options.timeoutMs ?? FCM_TIMEOUT_MS));
     const body = await responseJson(response);
     if (!response.ok) {
       return { status: isFcmErrorResponse(body) ? body.error.code ?? response.status : response.status };
     }
-    if (!isFcmTokenResponse(body)) {
-      return { status: response.status };
-    }
-    this.cachedToken = { value: body.access_token, expiresAt: now + body.expires_in };
-    return { token: body.access_token };
+    const token = readFcmToken(body, now);
+    if (token === null) return { status: response.status };
+    this.cachedToken = token;
+    return token;
   }
 }
 
@@ -124,10 +79,6 @@ async function responseJson(response: Response): Promise<unknown> {
   } catch {
     return null;
   }
-}
-
-function isFcmTokenResponse(value: unknown): value is FcmTokenResponse {
-  return isRecord(value) && typeof value.access_token === "string" && typeof value.expires_in === "number";
 }
 
 function isFcmErrorResponse(value: unknown): value is FcmErrorResponse {
