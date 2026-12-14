@@ -1,3 +1,4 @@
+import type { ServerMode } from "../config.js";
 import type Database from "better-sqlite3";
 import type { Hono, MiddlewareHandler } from "hono";
 import { readBytes } from "../body-limit.js";
@@ -119,7 +120,7 @@ export function storeAnswer(db: Database.Database, clock: Clock, accountId: stri
   }).immediate();
 }
 
-type Deps = { db: Database.Database; clock: Clock; mode: "selfhosted" | "relay" | "hosted" };
+type Deps = { db: Database.Database; clock: Clock; mode: ServerMode };
 
 export function mountCancelAnswerRoute(r: Hono<V1Env>, auth: MiddlewareHandler<V1Env>, deps: Deps): void {
   const path = "/v1/account/cancel-reason";

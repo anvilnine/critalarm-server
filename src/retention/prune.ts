@@ -1,10 +1,9 @@
+import type { ServerMode } from "../config.js";
 import type Database from "better-sqlite3";
 import type { Clock } from "../incident/types.js";
-import { capsFor } from "../tier/caps.js";
+import { tierHistoryCutoff } from "./window.js";
 import type { Tier } from "../tier/types.js";
 import { ROUND_RETENTION_S } from "../check/schedule.js";
-
-export type ServerMode = "selfhosted" | "relay" | "hosted";
 
 export interface PruneResult {
   accounts: number;
@@ -38,7 +37,7 @@ export function pruneHistory(db: Database.Database, clock: Clock, mode: ServerMo
   let incidents = 0;
   let messages = 0;
   for (const account of accounts) {
-    const cutoff = now - capsFor(account.tier).history_days * day;
+    const cutoff = tierHistoryCutoff(now, account.tier);
     db.transaction(() => {
       messages += deleteMessages.run(cutoff, account.id).changes;
       incidents += deleteIncidents.run(cutoff, account.id).changes;

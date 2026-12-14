@@ -1,3 +1,4 @@
+import type { Tier, RevenueCatConfig } from "./tier/types.js";
 import { relayHost } from "./relay/host.js";
 import { readFileSync } from "node:fs";
 import { parse } from "yaml";
@@ -20,11 +21,6 @@ export interface FcmConfig {
   clientEmail: string;
   privateKey: string;
   tokenUrl: string;
-}
-
-export interface RevenueCatConfig {
-  sharedSecret: string;
-  entitlements: Record<string, "free" | "relay" | "hosted">;
 }
 
 // api.md §3.7. Sign in with Apple and Google, nothing else: no password, no
@@ -52,8 +48,10 @@ export interface AuthConfig {
   google?: { clientId: string[]; clientSecret: string };
 }
 
+export type ServerMode = "selfhosted" | "relay" | "hosted";
+
 export interface Config {
-  mode?: "selfhosted" | "relay" | "hosted";
+  mode?: ServerMode;
   baseUrl: string;
   relayUrl: string;
   relayUrlExplicit?: boolean;
@@ -222,9 +220,9 @@ function fcmConfig(env: NodeJS.ProcessEnv, file: FileConfig): FcmConfig | undefi
 // billing failure nothing reports. An empty segment is the exception: a
 // trailing or doubled comma carries no meaning, and somebody types this value
 // into a box by hand, so it is skipped rather than kept from booting.
-function entitlementsValue(value: string | undefined): Record<string, "free" | "relay" | "hosted"> | undefined {
+function entitlementsValue(value: string | undefined): Record<string, Tier> | undefined {
   if (value === undefined || value.trim() === "") return undefined;
-  const entitlements: Record<string, "free" | "relay" | "hosted"> = {};
+  const entitlements: Record<string, Tier> = {};
   for (const pair of value.split(",")) {
     if (pair.trim() === "") continue;
     const separator = pair.indexOf("=");
@@ -257,7 +255,7 @@ function packEntitlementsValue(value: string | undefined): Record<string, PackId
 // PACK_INCLUDES, comma separated `tier=pack` pairs. Unset or empty means no
 // tier carries any pack, which is how it ships.
 function packIncludesValue(value: string | undefined): PackIncludes {
-  const includes: Partial<Record<"free" | "relay" | "hosted", PackId[]>> = {};
+  const includes: Partial<Record<Tier, PackId[]>> = {};
   for (const pair of (value ?? "").split(",")) {
     if (pair.trim() === "") continue;
     const separator = pair.indexOf("=");
