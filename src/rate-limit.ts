@@ -138,6 +138,8 @@ export function clientKey(address: string): string {
   return `h:${createHash("sha256").update(text).digest("hex").slice(0, 32)}`;
 }
 
+export const DEFAULT_PUBLISH_LIMIT = 30;
+
 // The publish limiter: 30 requests per rolling 60 seconds per client address
 // by default (api.md §1.8). One instance is one bucket, so the routes that
 // share an instance share the window: POST /{topic}, POST /v1/topics/{name}/send
@@ -146,7 +148,7 @@ export function clientKey(address: string): string {
 export type PublishLimiter = <E extends Env>(c: Context<E>, next: Next) => Promise<Response | void>;
 
 export function makeRateLimiter(
-  limit = 30,
+  limit = DEFAULT_PUBLISH_LIMIT,
   trust: ProxyTrust = false,
   clock: Clock = { now: () => Math.floor(Date.now() / 1000) },
 ): PublishLimiter {
