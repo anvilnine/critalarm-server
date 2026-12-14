@@ -19,7 +19,9 @@ import { relayHost } from "../relay/host.js";
 import { BodyTooLarge, jsonBody } from "../body-limit.js";
 import { CapError } from "../tier/caps.js";
 import { DEFAULT_PUBLISH_LIMIT, makeRateLimiter, type PublishLimiter } from "../rate-limit.js";
+
 const MAX_SEND_BYTES = 65_536;
+
 type V1Dependencies = {
   db: Database.Database;
   config: Config;
@@ -33,6 +35,7 @@ type V1Dependencies = {
   relayChallenge?: (value: string) => boolean;
   publishLimiter?: PublishLimiter;
 };
+
 export function createV1Router(deps: V1Dependencies) {
   const r = new Hono<V1Env>();
   const mode = deps.config.mode ?? "hosted";
@@ -45,18 +48,17 @@ export function createV1Router(deps: V1Dependencies) {
       base_url: deps.config.baseUrl,
       relay_url: deps.config.relayUrl,
       relay_content: deps.config.relayContent,
-      mode,
+      mode: deps.config.mode ?? "hosted",
     }),
   );
   // api.md §3.8. No auth: the relay holds no credential for this server yet.
-  // It sits outside the authenticated prefixes. It
-  // answers for a selfhosted server only; in relay and hosted mode it is 404.
+  // Only a selfhosted server answers. Relay and hosted modes return 404.
   // It names the relay it was made for, so a relay that is handed a challenge
   // cannot spend it at another relay.
   r.get("/v1/relay-challenge/:challenge", (c) => {
     const value = c.req.param("challenge");
     const relay = relayHost(deps.config.relayUrl);
-    return mode === "selfhosted" && relay !== undefined && deps.relayChallenge?.(value) === true
+    return deps.config.mode === "selfhosted" && relay !== undefined && deps.relayChallenge?.(value) === true
       ? c.json({ challenge: value, relay })
       : c.json({ error: "not found" }, 404);
   });

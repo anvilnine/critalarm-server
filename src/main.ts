@@ -8,7 +8,8 @@ import { startTimerScanner } from "./incident/scanner.js";
 import { startHistoryPrune } from "./retention/prune.js";
 import { openDatabase } from "./store/database.js";
 import { migrate } from "./store/migrations.js";
-import type { DeliveryEvent, IdGenerator } from "./incident/types.js";
+import type { Dispatch } from "./domain-events.js";
+import type { IdGenerator } from "./incident/types.js";
 import { ApnsSender } from "./push/apns.js";
 import { ApnsProviderToken } from "./push/apns-token.js";
 import { FcmSender } from "./push/fcm.js";
@@ -26,10 +27,15 @@ const config = loadConfig(process.env);
 warnRelayPlainHash(config);
 const db = openDatabase(join(config.dataDir, "critalarm.sqlite"));
 migrate(db);
-const identity = (config.mode ?? "relay") === "selfhosted" ? ensureSelfHostedIdentity(db) : undefined;
+const selfHosted = config.mode === "selfhosted";
+const identity = selfHosted ? ensureSelfHostedIdentity(db) : undefined;
 if (identity?.firstBoot) console.log(`admin token: ${identity.token}`);
 const clock = { now: () => Math.floor(Date.now() / 1000) };
-const ids: IdGenerator = { message: () => `m_${crypto.randomUUID()}`, incident: () => `inc_${crypto.randomUUID()}`, timer: () => `tm_${crypto.randomUUID()}` };
+const ids: IdGenerator = {
+  message: () => `m_${crypto.randomUUID()}`,
+  incident: () => `inc_${crypto.randomUUID()}`,
+  timer: () => `tm_${crypto.randomUUID()}`,
+};
 // 501, not 204. The dispatcher counts any 2xx as delivered, so a 2xx here
 // booked every push to a platform with no provider configured as delivered
 // when none had been sent. Before FCM was added to the dev server, every
@@ -38,7 +44,10 @@ const noop: PushSender = { send: async () => ({ status: 501, stale: false }) };
 // One provider token for the one APNs key. The alarm sender and the weekly
 // check sender are both given it, so Apple sees a single token being refreshed.
 const apnsToken = config.apns === undefined ? undefined : new ApnsProviderToken(config.apns);
-const apnsSender = config.apns === undefined || apnsToken === undefined ? undefined : new ApnsSender({ ...config.apns, clock, providerToken: apnsToken });
+const apnsSender =
+  config.apns === undefined || apnsToken === undefined
+    ? undefined
+    : new ApnsSender({ ...config.apns, clock, providerToken: apnsToken });
 const apns: PushSender = apnsSender ?? noop;
 const fcm = config.fcm === undefined ? noop : new FcmSender({ ...config.fcm, clock, fetch });
 // api.md §4.5, the weekly check. It has its own senders and its own scan, and
@@ -47,12 +56,27 @@ const fcm = config.fcm === undefined ? noop : new FcmSender({ ...config.fcm, clo
 // to the database later by the check scan. On a self-hosted server, or with
 // WEEKLY_CHECKS=off, `noting` hands back the sender it was given.
 const checks = createChecks(config, { db, clock, fetch, ...(apnsToken === undefined ? {} : { apnsToken }) });
-const dispatcher = new PushDispatcher(db, { apns: checks.noting(apns), fcm: checks.noting(fcm), liveActivity: apnsSender }, clock);
+const dispatcher = new PushDispatcher(
+  db,
+  { apns: checks.noting(apns), fcm: checks.noting(fcm), liveActivity: apnsSender },
+  clock,
+);
 const incidents = new IncidentService(db, clock, ids);
-const relay = (config.mode ?? "relay") === "selfhosted" ? new RelayClient({ db, relayUrl: config.relayUrl, baseUrl: config.baseUrl, relayContent: config.relayContent, plainHash: config.relayPlainHash !== "off", ...(config.relayRegistrationSecret === undefined ? {} : { registrationSecret: config.relayRegistrationSecret }) }) : undefined;
-const dispatch = async (events: readonly DeliveryEvent[]) => {
+const relay = selfHosted
+  ? new RelayClient({
+      db,
+      relayUrl: config.relayUrl,
+      baseUrl: config.baseUrl,
+      relayContent: config.relayContent,
+      plainHash: config.relayPlainHash !== "off",
+      ...(config.relayRegistrationSecret === undefined ? {} : { registrationSecret: config.relayRegistrationSecret }),
+    })
+  : undefined;
+const dispatch: Dispatch = async (events) => {
   if (relay !== undefined) {
-    try { await relay.forward(events); } catch (error: unknown) {
+    try {
+      await relay.forward(events);
+    } catch (error: unknown) {
       // A key failure is already logged once by the client, which is backing
       // off. The client counts the forwards dropped here, and the line that ends
       // the wait reports the count. There is no line per event.
@@ -63,9 +87,8 @@ const dispatch = async (events: readonly DeliveryEvent[]) => {
   return dispatcher.dispatch(events);
 };
 // api.md §3.7. Undefined when no Apple or Google credential is configured, and
-// that is the normal state today: the provider apps do not exist yet, so the
-// server starts and serves everything else with no sign-in surface mounted.
-const authHandler = (config.mode ?? "relay") === "selfhosted" ? undefined : createAuthHandler(config, db, clock);
+// the server still serves the other routes.
+const authHandler = selfHosted ? undefined : createAuthHandler(config, db, clock);
 // Guard 4: read entitlements back from RevenueCat instead of trusting the
 // webhook. With no REVENUECAT_SECRET_API_KEY this schedules nothing, which is
 // the state every self-hosted server stays in. Which path the reads take is
@@ -76,9 +99,21 @@ const stopReconcile = billing.start();
 // moment ago. Reading those back is a network call, so it runs after the
 // response rather than inside the merge transaction.
 const reconcileAfterMerge = (accountId: string) => {
-  void billing.afterMerge(accountId).catch((error: unknown) => { console.error("revenuecat reconcile failed", error); });
+  void billing.afterMerge(accountId).catch((error: unknown) => {
+    console.error("revenuecat reconcile failed", error);
+  });
 };
-const app = createApp({ config, db, clock, ids, dispatch, ...(relay === undefined ? {} : { relayChallenge: (value: string) => relay.isRelayChallenge(value) }), reconcileAccount: reconcileAfterMerge, ...(authHandler === undefined ? {} : { authHandler }), ...(billing.storeReads === undefined ? {} : { storeReads: billing.storeReads }) });
+const app = createApp({
+  config,
+  db,
+  clock,
+  ids,
+  dispatch,
+  ...(relay === undefined ? {} : { relayChallenge: (value: string) => relay.isRelayChallenge(value) }),
+  reconcileAccount: reconcileAfterMerge,
+  ...(authHandler === undefined ? {} : { authHandler }),
+  ...(billing.storeReads === undefined ? {} : { storeReads: billing.storeReads }),
+});
 
 const stop = startTimerScanner(incidents, dispatch, 250);
 // api.md §4.2. Retention, on its own slower timer: the window moves by a day,
@@ -97,13 +132,33 @@ const handler: typeof app.fetch = logRequests
   ? async (request, ...rest) => {
       const startedAt = Date.now();
       const response = await app.fetch(request, ...rest);
-      console.log(`${request.method} ${loggedPath(new URL(request.url).pathname)} ${response.status} ${Date.now() - startedAt}ms`);
+      console.log(
+        `${request.method} ${loggedPath(new URL(request.url).pathname)} ${response.status} ${Date.now() - startedAt}ms`,
+      );
       return response;
     }
   : app.fetch;
 // See runAfterListen: listen first, then register with the relay, then catch up
 // on timers that came due while the server was down.
-await runAfterListen((onListening) => { serve({ fetch: handler, port: config.port }, onListening); }, { ...(relay === undefined ? {} : { register: () => relay.registerAtStartup() }), scanDue: async () => { await dispatch(incidents.scanDue()); } });
-const shutdown = () => { stop(); stopPrune(); stopChecks(); stopReconcile(); apnsSender?.close(); db.close(); process.exit(0); };
+await runAfterListen(
+  (onListening) => {
+    serve({ fetch: handler, port: config.port }, onListening);
+  },
+  {
+    ...(relay === undefined ? {} : { register: () => relay.registerAtStartup() }),
+    scanDue: async () => {
+      await dispatch(incidents.scanDue());
+    },
+  },
+);
+const shutdown = () => {
+  stop();
+  stopPrune();
+  stopChecks();
+  stopReconcile();
+  apnsSender?.close();
+  db.close();
+  process.exit(0);
+};
 process.once("SIGTERM", shutdown);
 process.once("SIGINT", shutdown);
