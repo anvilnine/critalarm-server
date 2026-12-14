@@ -2,8 +2,8 @@ import { Hono } from "hono";
 import type { Context } from "hono";
 import { z } from "zod";
 import { authenticateDevice, bearerFromHeader, joinBearerFromHeader, ownDevice } from "./auth.js";
-import { capsFor } from "./caps.js";
-import { CapError, deleteDevice, deviceUpdateSchema, registerDevice, registrationSchema, subscribeDevice, subscriptionSchema, unsubscribeDevice, updateDevice } from "./devices.js";
+import { CapError, capsFor } from "./caps.js";
+import { deleteDevice, deviceUpdateSchema, registerDevice, registrationSchema, subscribeDevice, subscriptionSchema, unsubscribeDevice, updateDevice } from "./devices.js";
 import { deleteDeviceTokens, putDeviceToken, tokenKindSchema, tokenSchema } from "./device-tokens.js";
 import { applyRevenueCatEvent, parseRevenueCatEvent, resolveAccount } from "./revenuecat.js";
 import { bearerSecretMatches } from "../bearer.js";
@@ -208,7 +208,7 @@ export function createTierRouter(deps: TierDependencies): Hono {
   router.post("/relay/v1/packs/refresh", async (c) => {
     const context = authenticateDevice(deps.db, bearerFromHeader(c.req.header("authorization")));
     if (context === null) return c.json({ error: "unauthorized" }, 401);
-    if (!refreshLimit.allow(context.accountId)) return c.json({ code: 42901, http: 429, error: "rate limited" }, 429);
+    if (!refreshLimit.allow(context.accountId)) return c.json(RATE_LIMITED, 429);
     const confirmed = await readStoreForAccount(deps, context.accountId);
     const account = deps.db.prepare("SELECT tier FROM accounts WHERE id = ?").get(context.accountId) as { tier: Tier } | undefined;
     // The account was erased while the store was being read.

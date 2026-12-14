@@ -6,7 +6,7 @@ import { ownedTopic } from "../v1/topics.js";
 import { authenticateTopic } from "./auth.js";
 import { MAX_MESSAGE_BYTES, ParseError, parseJsonPublish, parsePublishRequest, rejectDelayHeaders } from "./headers.js";
 import { readBytes } from "../body-limit.js";
-import { CapError } from "../tier/devices.js";
+import { CapError } from "../tier/caps.js";
 import { AccountGoneError, PublishService } from "./service.js";
 import { historyCutoff } from "../retention/window.js";
 import type { IngressDependencies } from "./types.js";

@@ -1,5 +1,5 @@
 import type { DeliveryEvent } from "../domain-events.js";
-import { CapError } from "../tier/devices.js";
+import { CapError } from "../tier/caps.js";
 import { chargeP4 } from "../tier/p4-usage.js";
 import { accountHasDevice } from "./auth.js";
 import type { IngressDependencies, PublishInput, PublishResult, TopicRecord } from "./types.js";

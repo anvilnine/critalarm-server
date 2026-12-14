@@ -17,7 +17,7 @@ import { addToken, createTopic, deleteToken, deleteTopic, listTokens, listTopics
 import { version } from "../version.js";
 import { relayHost } from "../relay/host.js";
 import { BodyTooLarge, jsonBody } from "../body-limit.js";
-import { CapError } from "../tier/devices.js";
+import { CapError } from "../tier/caps.js";
 import { makeRateLimiter, type PublishLimiter } from "../rate-limit.js";
 const MAX_SEND_BYTES = 65_536;
 type Deps={db:Database.Database;config:Config;clock:Clock;ids:IdGenerator;incidents:IncidentService;dispatch(events:readonly DeliveryEvent[]):Promise<DispatchResult|void>;identities?:IdentityResolver;revoke?:TokenRevoker;reconcileAccount?:(accountId:string)=>void;relayChallenge?:(value:string)=>boolean;publishLimiter?:PublishLimiter};
