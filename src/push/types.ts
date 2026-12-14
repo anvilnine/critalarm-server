@@ -1,6 +1,6 @@
 import type { KeyObject } from "node:crypto";
 import type { DeliveryEvent } from "../domain-events.js";
-import type { Clock } from "../incident/types.js";
+import type { Clock, IncidentState } from "../incident/types.js";
 import type { Platform } from "../platform.js";
 
 // Which Apple push host a token belongs to. A Debug or Profile build of the
@@ -26,6 +26,10 @@ export interface PushResult {
   apnsEnvironment?: ApnsEnvironment;
 }
 
+export function pushAccepted(result: PushResult): boolean {
+  return result.status >= 200 && result.status < 300 && !result.stale;
+}
+
 export interface PushSender {
   send(device: PushDevice, event: DeliveryEvent): Promise<PushResult>;
 }
@@ -45,7 +49,7 @@ export interface LiveActivityPush {
   incidentId: string;
   topic: string;
   server: string;
-  state: "open" | "acked" | "closed" | "expired";
+  state: IncidentState;
   title: string;
   openedAt: number;
   // The owning device's known host, when there is one. A Live Activity token

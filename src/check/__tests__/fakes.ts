@@ -120,7 +120,7 @@ export function setup(options: SetupOptions = {}): Harness {
   const storeReads = options.storeReads?.(db, clock);
   const store = new CheckStore(db, clock, counters);
   const notes = new AlarmNotes(alarmNoteWriter(db));
-  const scheduler = new CheckScheduler(store, { ios: sender, android: sender }, { notes, ...(options.batch === undefined ? {} : { batch: options.batch }) });
+  const scheduler = new CheckScheduler(store, { apns: sender, fcm: sender }, { notes, ...(options.batch === undefined ? {} : { batch: options.batch }) });
   const app = createApp({ config: { ...config, ...options.config }, db, clock, ids: { message: () => "m_1", incident: () => "inc_1", timer: () => "tm_1" }, dispatch: async () => {}, ...(storeReads === undefined ? {} : { storeReads }) });
 
   const call = (method: string, path: string, token?: string, body?: unknown) =>
@@ -147,7 +147,7 @@ export function setup(options: SetupOptions = {}): Harness {
   // leaves behind.
   const restart = () => {
     const next = new FakeCheckSender();
-    return { sender: next, scheduler: new CheckScheduler(new CheckStore(db, clock, new Counters(db, clock)), { ios: next, android: next }, options.batch === undefined ? {} : { batch: options.batch }) };
+    return { sender: next, scheduler: new CheckScheduler(new CheckStore(db, clock, new Counters(db, clock)), { apns: next, fcm: next }, options.batch === undefined ? {} : { batch: options.batch }) };
   };
   return { db, clock, sender, counters, store, scheduler, notes, app, api, scanAt, restart };
 }

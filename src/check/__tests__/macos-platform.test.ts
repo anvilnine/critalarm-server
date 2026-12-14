@@ -21,7 +21,7 @@ function harness() {
   const apns = new FakeCheckSender();
   const fcm = new FakeCheckSender();
   const store = new CheckStore(base.db, base.clock, new Counters(base.db, base.clock));
-  const scheduler = new CheckScheduler(store, { ios: apns, android: fcm }, { notes: new AlarmNotes(alarmNoteWriter(base.db)) });
+  const scheduler = new CheckScheduler(store, { apns, fcm }, { notes: new AlarmNotes(alarmNoteWriter(base.db)) });
   return { ...base, apns, fcm, scanAt: async (time: number) => { base.clock.value = time; return scheduler.scan(); } };
 }
 

@@ -43,10 +43,15 @@ export function checksEnabled(config: Config): boolean {
 
 export function createChecks(config: Config, deps: ChecksDependencies): Checks {
   if (!checksEnabled(config)) return { enabled: false, noting: (sender) => sender, start: () => () => {} };
-  const apns = config.apns === undefined ? undefined : new ApnsCheckSender({ ...config.apns, clock: deps.clock, ...(deps.apnsToken === undefined ? {} : { providerToken: deps.apnsToken }), ...(deps.apnsTransport === undefined ? {} : { transport: deps.apnsTransport }) });
+  const apns = config.apns === undefined ? undefined : new ApnsCheckSender({
+    ...config.apns,
+    clock: deps.clock,
+    ...(deps.apnsToken === undefined ? {} : { providerToken: deps.apnsToken }),
+    ...(deps.apnsTransport === undefined ? {} : { transport: deps.apnsTransport }),
+  });
   const senders: CheckSenders = {
-    ...(apns === undefined ? {} : { ios: apns }),
-    ...(config.fcm === undefined ? {} : { android: new FcmCheckSender({ ...config.fcm, clock: deps.clock, fetch: deps.fetch }) }),
+    ...(apns === undefined ? {} : { apns }),
+    ...(config.fcm === undefined ? {} : { fcm: new FcmCheckSender({ ...config.fcm, clock: deps.clock, fetch: deps.fetch }) }),
   };
   // The store reads the account's tier from the database each time it needs
   // it, so it is told nothing about billing here.
