@@ -7,13 +7,13 @@ import type { Clock, IdGenerator } from "../incident/types.js";
 import { mountIncidentRoutes } from "./incident-routes.js";
 import type { Dispatch } from "../domain-events.js";
 import { PublishService } from "../ingress/service.js";
-import type { TopicRecord } from "../ingress/types.js";
+import { publishTopic } from "../ingress/auth.js";
 import { requireDevice, type V1Env } from "./auth.js";
 import { mountAccountRoutes } from "./account-routes.js";
 import { mountCancelAnswerRoute } from "./cancel-answers.js";
 import { sessionIdentityResolver, type IdentityResolver } from "../auth/identity.js";
 import { providerTokenRevoker, type TokenRevoker } from "../auth/revoke.js";
-import { addToken, createTopic, deleteToken, deleteTopic, listTokens, listTopics, ownedTopic, patchTopic, renameToken, view } from "./topics.js";
+import { addToken, createTopic, deleteToken, deleteTopic, listTokens, listTopics, patchTopic, renameToken, topicView } from "./topics.js";
 import { version } from "../version.js";
 import { relayHost } from "../relay/host.js";
 import { BodyTooLarge, jsonBody } from "../body-limit.js";
@@ -21,7 +21,6 @@ import { CapError } from "../tier/caps.js";
 import { makeRateLimiter, type PublishLimiter } from "../rate-limit.js";
 const MAX_SEND_BYTES = 65_536;
 type Deps={db:Database.Database;config:Config;clock:Clock;ids:IdGenerator;incidents:IncidentService;dispatch:Dispatch;identities?:IdentityResolver;revoke?:TokenRevoker;reconcileAccount?:(accountId:string)=>void;relayChallenge?:(value:string)=>boolean;publishLimiter?:PublishLimiter};
-function publishTopic(db:Database.Database,account:string,name:string):TopicRecord|undefined{return db.prepare("SELECT id, account_id AS accountId, name, base_url AS baseUrl, topic_hash AS topicHash, critical, repeat_interval_s AS repeatIntervalS, max_ring_s AS maxRingS, desk_timer_s AS deskTimerS, relay_content AS relayContent FROM topics WHERE account_id=? AND name=?").get(account,name) as TopicRecord|undefined;}
 export function createV1Router(deps:Deps){const r=new Hono<V1Env>();const auth=requireDevice(deps.db,deps.config.mode ?? "hosted");const service=new PublishService({...deps,incidents:deps.incidents,mode:deps.config.mode ?? "hosted"});r.get("/v1/info",c=>c.json({name:"critalarm",version,base_url:deps.config.baseUrl,relay_url:deps.config.relayUrl,relay_content:deps.config.relayContent,mode:deps.config.mode ?? "hosted"}));
   // api.md §3.8. No auth: the relay holds no credential for this server yet.
   // It is registered before every other route and outside the auth prefixes. It
@@ -49,7 +48,7 @@ export function createV1Router(deps:Deps){const r=new Hono<V1Env>();const auth=r
   r.post("/v1/topics/:name/tokens",async c=>{let b:unknown;try{b=await jsonBody(c.req.raw)}catch(e){if(e instanceof BodyTooLarge)return c.json({error:"invalid request"},400);b=undefined}const t=addToken(deps.db,deps.clock,c.get("account").accountId,c.req.param("name"),typeof b==="object"&&b!==null?(b as {name?:unknown}).name:undefined);return t===undefined?c.json({error:"not found"},404):c.json(t,201)});
   r.patch("/v1/topics/:name/tokens/:tokenId",async c=>{let b:unknown;try{b=await jsonBody(c.req.raw)}catch{return c.json({error:"invalid request"},400)}const n=typeof b==="object"&&b!==null?(b as {name?:unknown}).name:undefined;if(typeof n!=="string"||n.trim()==="")return c.json({error:"invalid request"},400);const t=renameToken(deps.db,c.get("account").accountId,c.req.param("name"),c.req.param("tokenId"),n);return t===undefined?c.json({error:"not found"},404):c.json(t)});
   r.delete("/v1/topics/:name/tokens/:tokenId",c=>{const result=deleteToken(deps.db,c.get("account").accountId,c.req.param("name"),c.req.param("tokenId"));return result==="deleted"?c.body(null,204):result==="final"?c.json({error:"topic must retain a token"},409):c.json({error:"not found"},404)});
-  r.patch("/v1/topics/:name",async c=>{let b:unknown;try{b=await jsonBody(c.req.raw)}catch{return c.json({error:"invalid request"},400)}const t=typeof b==="object"&&b!==null?patchTopic(deps.db,deps.config,c.get("account").accountId,c.req.param("name"),b as Record<string,unknown>):undefined;if(t==="cap")return c.json({error:"cap",cap:"critical_topics"},429);return t===undefined?c.json({error:"not found"},404):c.json(view(t,deps.config))});r.delete("/v1/topics/:name",c=>deleteTopic(deps.db,c.get("account").accountId,c.req.param("name"))?c.body(null,204):c.json({error:"not found"},404));
+  r.patch("/v1/topics/:name",async c=>{let b:unknown;try{b=await jsonBody(c.req.raw)}catch{return c.json({error:"invalid request"},400)}const t=typeof b==="object"&&b!==null?patchTopic(deps.db,deps.config,c.get("account").accountId,c.req.param("name"),b as Record<string,unknown>):undefined;if(t==="cap")return c.json({error:"cap",cap:"critical_topics"},429);return t===undefined?c.json({error:"not found"},404):c.json(topicView(t,deps.config))});r.delete("/v1/topics/:name",c=>deleteTopic(deps.db,c.get("account").accountId,c.req.param("name"))?c.body(null,204):c.json({error:"not found"},404));
   mountIncidentRoutes(r, deps);
   r.post("/v1/topics/:name/send", async c => {
     const topic = publishTopic(deps.db, c.get("account").accountId, c.req.param("name"));

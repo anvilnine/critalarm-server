@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { credentialHash } from "../tier/auth.js";
 import type Database from "better-sqlite3";
 import { liveAccount } from "../v1/accounts.js";
 import type { TopicRecord } from "./types.js";
@@ -44,13 +44,21 @@ function topicRecord(row: TopicRow): TopicRecord {
   };
 }
 
+const PUBLISH_COLUMNS = "t.id, t.account_id, t.name, t.base_url, t.topic_hash, t.critical, t.repeat_interval_s, t.max_ring_s, t.desk_timer_s, t.relay_content";
+
+export function publishTopic(db: Database.Database, accountId: string, name: string): TopicRecord | undefined {
+  const row = db.prepare(`SELECT ${PUBLISH_COLUMNS} FROM topics t WHERE t.account_id = ? AND t.name = ?`)
+    .get(accountId, name) as TopicRow | undefined;
+  return row === undefined ? undefined : topicRecord(row);
+}
+
 export function authenticateTopic(db: Database.Database, request: Request, name: string): TopicRecord | null {
   const token = tokenFromRequest(request);
   if (token === null) return null;
-  const hash = createHash("sha256").update(token).digest("hex");
+  const hash = credentialHash(token);
   const row = db
     .prepare(
-      `SELECT t.id, t.account_id, t.name, t.base_url, t.topic_hash, t.critical, t.repeat_interval_s, t.max_ring_s, t.desk_timer_s, t.relay_content
+      `SELECT ${PUBLISH_COLUMNS}
        FROM topic_tokens tt JOIN topics t ON t.id = tt.topic_id
        WHERE tt.hash = ? AND t.name = ?`,
     )
