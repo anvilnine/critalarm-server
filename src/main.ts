@@ -96,8 +96,8 @@ const authHandler = selfHosted ? undefined : createAuthHandler(config, db, clock
 const billing = createBilling(config, { db, clock, fetch });
 const stopReconcile = billing.start();
 // After a merge the surviving account holds billing ids it did not hold a
-// moment ago. Reading those back is a network call, so it runs after the
-// response rather than inside the merge transaction.
+// moment ago. Reading those back is a network call, so the route starts
+// it after the transaction and sends the response without waiting.
 const reconcileAfterMerge = (accountId: string) => {
   void billing.afterMerge(accountId).catch((error: unknown) => {
     console.error("revenuecat reconcile failed", error);

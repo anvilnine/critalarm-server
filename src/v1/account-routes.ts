@@ -99,9 +99,8 @@ export function mountAccountRoutes(r: Hono<V1Env>, auth: MiddlewareHandler<V1Env
     const parsed = destinationSchema.safeParse(body);
     if (!parsed.success) return c.json({ error: "invalid request" }, 400);
     const result = mergeAccounts(deps.db, deps.clock, deps.identities, c.get("account").accountId, parsed.data.identity_token, parsed.data.into_account);
-    // The surviving account now holds billing ids it did not hold a moment
-    // ago, and a lost webhook for any of them is exactly what the sweep is
-    // for. It reads over the network, so it runs after the answer goes out.
+    // Start the store read after the transaction. The HTTP response does
+    // not wait for the network.
     if (result.status === 200) deps.reconcileAccount?.(result.body.account_id);
     return c.json(result.body, result.status);
   });

@@ -1,7 +1,7 @@
 import type Database from "better-sqlite3";
 import type { DeliveryEvent } from "../incident/types.js";
 
-// api.md §4.1. The last three are state changes and never ring. p5 is a
+// api.md §4.1. Ack, close and expire never ring. p5 is a
 // priority-5 message that joins a live incident, or one on a topic whose switch
 // is off, which has no incident.
 export interface RelayPayload {

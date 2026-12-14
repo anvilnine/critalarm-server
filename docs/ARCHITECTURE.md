@@ -415,29 +415,25 @@ the host. Say this in the docs.
 
 ## 12. Repo layouts
 
-This is the layout as of `v0.1.9`. `ls src/` is the check.
+The server and relay share one `src/` tree. Start in `main.ts` for startup and
+shutdown, `index.ts` for route order and `config.ts` for mode selection.
+
+| Change | Start here under `src/` | Preserve |
+|---|---|---|
+| Management API | `v1/router.ts` mounts `account-routes.ts`, `topic-routes.ts` and `incident-routes.ts`. | The send and test routes share the ntfy publish limiter. It runs before authentication. |
+| Topics and tokens | `v1/topics.ts` writes tokens. `ingress/auth.ts` resolves a topic for publishing. | Use `TOPIC_NAME` and `relay/hash.ts` for the name and hash. Keep at least one token. |
+| Messages | `store/messages.ts` maps rows. `ingress/message.ts` formats ntfy output. | Publish, poll and incident history use `ntfyMessage`. Poll cursors belong in `ingress/poll.ts`. |
+| Incidents | `incident/service.ts` updates rows and returns events. `incident/types.ts` defines states and delivery kinds. | Commit state and timers together. Dispatch after the transaction. |
+| Accounts | `v1/accounts.ts` handles account changes. `v1/identities.ts` manages sign-in methods. | Keep authorization, live incident checks and revocation order specific to each action. |
+| Billing | `tier/account-tier.ts` ranks tiers and writes changes. `tier/billing-sweep.ts` orders and paces reads. | A merge can only raise the tier. Reconcile and store reads interpret missing customers and expiry differently. |
+| Relay | `relay/registration.ts` issues keys. `relay/router.ts` accepts pushes. `relay/client.ts` forwards them. | Send the secret hash first when present. Retry each hash independently. |
+| Delivery | `push/dispatcher.ts` selects devices. `push/apns-transport.ts` and `push/fcm-requests.ts` handle provider details. | Weekly checks have separate payloads, connections and FCM caches. Only the APNs signing token is shared. |
+| History | `retention/window.ts` defines the cutoff for reads and pruning. | Self-hosted servers keep all history. |
+| Operations | `cli.ts` runs operator commands. `stats/counters.ts` records deliveries. | Count forwarded pushes by relay key and local sends under `LOCAL_KEY`. |
+
+Other repositories
 
 ```
-critalarm-server/
-  src/
-    ingress/       ntfy-compatible handlers
-    incident/      state machine, timer scan. no push imports.
-    relay/         client (forward) + server (accept), both, switched by config
-    push/          apns.ts, fcm.ts, dispatcher.ts
-    store/         better-sqlite3, migrations
-    tier/          caps, revenuecat webhook and reconcile
-    auth/          better-auth, sign-in link and switch, account merge
-    admin/         admin token routes
-    stats/         counts for the site
-    check/         the weekly check: routes, the scan, what it stores
-    v1/            topics, tokens, incidents, account routes
-    config.ts
-    main.ts        entry point
-    cli.ts         the operator command (critalarm account delete)
-  docs/api.md      the contract the app tests pin to
-  Dockerfile       node:22-alpine, multi-arch
-  docker-compose.yml
-
 critalarm-app/
   lib/             Flutter. lib/features/<name>, 13 features (`ls lib/features`)
   ios/CritAlarmNSE/  Swift. fetch + mutate notification.

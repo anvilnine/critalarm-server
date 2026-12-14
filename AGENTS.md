@@ -74,38 +74,19 @@ binary; which one you get is the `MODE` setting, `selfhosted`, `relay` or
 One long-lived process, because the incident repeat loop is a timer scan over
 database rows. No build step in dev: `tsx` runs the TypeScript directly.
 
-**Commands.**
+**Start with the [source map](docs/ARCHITECTURE.md#12-repo-layouts).**
+Search for the route, event kind or column before adding code. Follow
+`src/v1/topic-routes.ts` for HTTP parsing and `src/v1/topics.ts` for writes.
+Keep the contract's snake_case on the wire and in SQL. Map it once at the
+boundary, as in `src/store/messages.ts`.
 
-| What | Command |
-|---|---|
-| Test | `npm test` |
-| Build | `npm run build` (this is `tsc --noEmit`; nothing is emitted, the runtime is `tsx`) |
-| Type check | `npm run type-check` |
-| Run it | `npm start`, listens on `PORT` or 8080 |
+Use `ServerMode` for the process, `Tier` for the account and `Platform` for the
+device. Choose the push provider with `alarmTokenKind`. A Mac uses APNs too.
 
-**Folder layout** (ARCHITECTURE §12). `ls src/` is the check; this is it as of
-`v0.1.9`:
-
-```
-src/
-  ingress/       ntfy-compatible handlers
-  incident/      state machine, timer scan. no push imports.
-  relay/         client (forward) + server (accept), both, switched by config
-  push/          apns.ts, fcm.ts, dispatcher.ts
-  store/         better-sqlite3, migrations
-  tier/          caps, revenuecat webhook and reconcile
-  auth/          better-auth, sign-in link and switch, account merge
-  admin/         admin token routes
-  stats/         counts for the site
-  check/         the weekly check: routes, the scan, what it stores
-  v1/            topics, tokens, incidents, account routes
-  config.ts
-  main.ts        entry point
-  cli.ts         the operator command (critalarm account delete)
-docs/api.md      the contract
-Dockerfile       node:22-alpine, multi-arch
-docker-compose.yml
-```
+Run `npm run build` and `npx vitest run <affected files>` on Node 22.
+The build checks unused declarations and compiles the incident engine separately
+with `tsconfig.incident.json`. Keep push and relay imports out of that project.
+`npm start` runs the server on `PORT` or 8080.
 
 **Where the docs are.**
 
