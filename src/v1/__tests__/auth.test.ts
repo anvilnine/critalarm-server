@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { createApp } from "../../index.js";
-import { IncidentService } from "../../incident/service.js";
 import type { Clock, IdGenerator } from "../../incident/types.js";
 import { openDatabase } from "../../store/database.js";
 import { migrate } from "../../store/migrations.js";

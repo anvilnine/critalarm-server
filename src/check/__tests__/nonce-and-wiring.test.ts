@@ -8,7 +8,7 @@ import { loggedPath } from "../../request-log.js";
 import { LOCAL_KEY, type Stats } from "../../stats/counters.js";
 import { DAY_S, WEEK_S, roundAfter, slotAtOrAfter, slotFor } from "../schedule.js";
 import { checksEnabled, createChecks } from "../startup.js";
-import { DAY, HOUR, T0, WEEK, addAccount, addDevice, config, database, enrolled, grantPack, lastCheckId, setTier, setup, FakeClock } from "./fakes.js";
+import { DAY, HOUR, T0, WEEK, addAccount, addDevice, config, database, enrolled, lastCheckId, setTier, setup, FakeClock } from "./fakes.js";
 
 afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
 
