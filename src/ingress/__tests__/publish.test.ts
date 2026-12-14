@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it, vi, type Mock } from "vitest";
+import { createApp } from "../../index.js";
 import { IncidentService } from "../../incident/service.js";
 import type { Clock, IdGenerator } from "../../incident/types.js";
 import { openDatabase } from "../../store/database.js";
@@ -54,6 +55,31 @@ describe("ntfy publish", () => {
     const response = await app.request("/prod", { method: "POST", headers: { ...bearer, Priority: "5" }, body: "down" });
     expect(await response.json()).toMatchObject({ id: "m_1", incident_id: "inc_1" });
     expect(dispatch).toHaveBeenCalledWith([expect.objectContaining({ kind: "open", incidentId: "inc_1", priority: 5 })]);
+  });
+
+  it("keeps the complete ntfy message in poll and incident history", async () => {
+    const { db } = setup();
+    db.prepare("INSERT INTO devices (id, account_id, device_token_hash, platform, push_token, last_seen) VALUES ('d', 'acc_1', ?, 'ios', 'x', 1)")
+      .run(createHash("sha256").update("dv_test").digest("hex"));
+    const app = createApp({
+      db, clock: new FakeClock(), ids: new FixedIds(), dispatch: async () => {},
+      config: {
+        baseUrl: "https://api.critalarm.app", relayUrl: "https://relay.critalarm.app", relayContent: "none",
+        listen: ":8080", port: 8080, dataDir: "/data", behindProxy: false,
+      },
+    });
+    const message = {
+      topic: "prod", title: "Kuma", message: "db down", priority: 5, tags: ["warning"],
+      click: "https://critalarm.app", markdown: true,
+    };
+    const publish = await app.request("/", { method: "POST", headers: bearer, body: JSON.stringify(message) });
+    const expected = JSON.stringify({ id: "m_1", time: 1000, expires: 44200, event: "message", ...message, incident_id: "inc_1" });
+    expect(await publish.text()).toBe(expected);
+    const poll = await app.request("/prod/json?poll=1", { headers: bearer });
+    expect(await poll.text()).toBe(expected + "\n");
+    const detail = await app.request("/v1/incidents/inc_1", { headers: { Authorization: "Bearer dv_test" } });
+    const { messages } = await detail.json() as { messages: unknown[] };
+    expect(messages.map((value) => JSON.stringify(value))).toEqual([expected]);
   });
 
   it("joins a second critical publish to the existing incident", async () => {
