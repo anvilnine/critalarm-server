@@ -3,7 +3,7 @@ import { loadConfig } from "./config.js";
 import { openDatabase } from "./store/database.js";
 import { migrate } from "./store/migrations.js";
 import { rotateAdminToken, showAdminToken } from "./admin/credentials.js";
-import { relayKeyHash } from "./relay/client.js";
+import { relayKeyHash } from "./relay/hash.js";
 import { Counters } from "./stats/counters.js";
 import { deleteAccount, findAccount } from "./v1/accounts.js";
 import { parseSinceDate, reportCancelAnswers } from "./admin/cancel-answers-report.js";

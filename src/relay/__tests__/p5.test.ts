@@ -1,8 +1,8 @@
 import { generateKeyPairSync } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRelayRouter } from "../router.js";
-import { topicHash } from "../hash.js";
-import { RelayClient, relayKeyHash } from "../client.js";
+import { relayKeyHash, topicHash } from "../hash.js";
+import { RelayClient } from "../client.js";
 import { Counters } from "../../stats/counters.js";
 import { openDatabase } from "../../store/database.js";
 import { migrate } from "../../store/migrations.js";

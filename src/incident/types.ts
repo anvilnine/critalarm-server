@@ -8,8 +8,10 @@ export interface IdGenerator {
   timer(): string;
 }
 
+export const deliveryKinds = ["open", "repeat", "reopen", "p4", "p5", "ack", "close", "expire"] as const;
+
 export interface DeliveryEvent {
-  kind: "open" | "repeat" | "reopen" | "p4" | "p5" | "ack" | "close" | "expire";
+  kind: (typeof deliveryKinds)[number];
   topicHash: string;
   topic: string;
   incidentId: string | null;
@@ -52,7 +54,8 @@ export interface CriticalPublication {
   relayContent?: "none" | "full";
 }
 
-export type IncidentState = "open" | "acked" | "closed" | "expired";
+export const incidentStates = ["open", "acked", "closed", "expired"] as const;
+export type IncidentState = (typeof incidentStates)[number];
 
 export interface MessageRecord {
   id: string;

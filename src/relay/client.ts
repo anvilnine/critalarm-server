@@ -1,4 +1,4 @@
-import { randomUUID, randomBytes, createHash, timingSafeEqual } from "node:crypto";
+import { randomBytes, createHash, timingSafeEqual } from "node:crypto";
 import type { DeliveryEvent } from "../incident/types.js";
 import type { RelayClientOptions, RelayPayload } from "./types.js";
 import { version } from "../version.js";
@@ -258,6 +258,3 @@ async function errorText(response: Response): Promise<string | undefined> {
   const body = await response.clone().json().catch(() => undefined) as unknown;
   return typeof body === "object" && body !== null && typeof (body as { error?: unknown }).error === "string" ? (body as { error: string }).error : undefined;
 }
-
-export function relayKeyHash(key: string): string { return createHash("sha256").update(key).digest("hex"); }
-export function newRelayKey(): string { return `rk_${randomUUID().replaceAll("-", "")}`; }
