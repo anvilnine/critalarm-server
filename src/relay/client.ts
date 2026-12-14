@@ -81,8 +81,17 @@ export class RelayClient {
     const attempt = async (run: () => Promise<Response>): Promise<void> => {
       try { response = await run(); } catch (error: unknown) { failure ??= { error }; }
     };
-    if (relayName !== undefined) await attempt(() => this.pushSecret(relayName, base, content));
-    if (relayName === undefined || this.options.plainHash !== false) await attempt(() => this.pushPlain(event, plain));
+    if (relayName !== undefined) {
+      // Secret hashes always use the current BASE_URL. Only the stored plain
+      // hash can belong to an older URL and trigger a warning with a topic name.
+      await attempt(() => this.pushWithKeyRecovery({
+        topic_hash: topicHash(this.options.baseUrl, relayName),
+        topic: relayName,
+        ...base,
+        ...content,
+      }));
+    }
+    if (relayName === undefined || this.options.plainHash !== false) await attempt(() => this.pushWithKeyRecovery(plain, event));
     if (failure !== undefined) throw failure.error;
     return response;
   }
@@ -95,34 +104,7 @@ export class RelayClient {
     return row?.relay_name ?? undefined;
   }
 
-  // The hash is worked out from the BASE_URL set now, on every push, so a
-  // changed BASE_URL needs no stored value to be fixed.
-  private async pushSecret(relayName: string, base: Omit<RelayPayload, "topic_hash" | "topic" | "title" | "body">, content: { title?: string; body?: string }): Promise<Response> {
-    const payload: RelayPayload = { topic_hash: topicHash(this.options.baseUrl, relayName), topic: relayName, ...base, ...content };
-    let key = await this.key();
-    let response = await this.push(key, payload);
-    if (response.status === 401) {
-      this.dropKey(key);
-      key = await this.key();
-      response = await this.push(key, payload);
-    }
-    if (await isTopicMismatch(response)) {
-      // The hash was made from the current BASE_URL, so the key was registered
-      // under an older one. Drop it, register again and try once more.
-      this.dropKey(key);
-      this.log({ event: "relay_key_replaced", relay_url: this.options.relayUrl, base_url: this.options.baseUrl, message: "The relay key was registered under an older BASE_URL. The server drops it and registers again with the current BASE_URL." });
-      key = await this.key();
-      response = await this.push(key, payload);
-      if (await isTopicMismatch(response)) {
-        this.log({ event: "relay_topic_mismatch", relay_url: this.options.relayUrl, base_url: this.options.baseUrl, message: "The relay refused a key it issued a moment ago for the current BASE_URL. Check that RELAY_URL points at a Crit Alarm relay and that BASE_URL is exactly the address the app uses for this server." });
-        throw new RelayKeyError("relay push refused: topic mismatch");
-      }
-    }
-    if (!response.ok) throw new Error(`relay push failed: ${response.status}`);
-    return response;
-  }
-
-  private async pushPlain(event: DeliveryEvent, payload: RelayPayload): Promise<Response> {
+  private async pushWithKeyRecovery(payload: RelayPayload, plainEvent?: DeliveryEvent): Promise<Response> {
     let key = await this.key();
     let response = await this.push(key, payload);
     if (response.status === 401) {
@@ -138,8 +120,8 @@ export class RelayClient {
       // topic is right and the key was registered under an older BASE_URL. If
       // it differs, the topic was created under another BASE_URL and no key
       // can fix that.
-      if (topicHash(this.options.baseUrl, event.topic) !== event.topicHash) {
-        this.warnForeignTopic(event.topic);
+      if (plainEvent && topicHash(this.options.baseUrl, plainEvent.topic) !== plainEvent.topicHash) {
+        this.warnForeignTopic(plainEvent.topic);
         throw new RelayKeyError("relay push refused: topic created under another BASE_URL");
       }
       this.dropKey(key);
