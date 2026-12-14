@@ -1,8 +1,9 @@
-import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
 import type { Clock } from "../incident/types.js";
 import { readStore, viewEntitlements, type StoreAnswer, type StoreReadConfig } from "./entitlement-read.js";
-import { accountTierAfter, highestEntitledTier, isHigherTier, resolveAccount } from "./revenuecat.js";
+import { applyBillingTier, isHigherTier } from "./account-tier.js";
+import { DEFAULT_REQUEST_GAP_MS } from "./billing-sweep.js";
+import { resolveAccount } from "./revenuecat.js";
 import type { Tier } from "./types.js";
 
 // api.md §4.3. The read path: one read of a customer's active entitlements
@@ -41,10 +42,6 @@ export interface BillingReadDependencies {
 export interface ReadOutcome {
   ok: boolean;
 }
-
-// RevenueCat v2 allows 480 Customer Information requests a minute. 250ms
-// between reads asks at most 4 a second, the same pace as the reconcile sweep.
-export const DEFAULT_REQUEST_GAP_MS = 250;
 
 // Seconds to wait after the first, second, third and fourth failure. A fifth
 // failure drops the queued read, and the daily read of every known customer
@@ -315,18 +312,12 @@ export class BillingReads {
         }
       }
 
-      // The account's tier. Raised whenever the account's billing ids pay for
-      // more, lowered only when this customer id was a source of the tier being
-      // removed. The rule is accountTierAfter, shared with the event path and
-      // the sweep.
       const current = db.prepare("SELECT tier FROM accounts WHERE id = ?").get(row.account_id) as { tier: Tier } | undefined;
       if (current !== undefined) {
-        const next = accountTierAfter({ current: current.tier, highest: highestEntitledTier({ db }, row.account_id), rowBefore: row.entitled_tier, rowAfter: tier });
-        if (next !== current.tier) {
-          db.prepare("UPDATE accounts SET tier = ? WHERE id = ?").run(next, row.account_id);
-          db.prepare("INSERT INTO tier_changes (id, account_id, from_tier, to_tier, reason, event_id, changed_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
-            .run(`tch_${randomUUID()}`, row.account_id, current.tier, next, `revenuecat read (${trigger}) for ${appUserId}`, null, now);
-        }
+        applyBillingTier(db, {
+          accountId: row.account_id, current: current.tier, rowBefore: row.entitled_tier, rowAfter: tier,
+          reason: `revenuecat read (${trigger}) for ${appUserId}`, eventId: null, changedAt: now,
+        });
       }
 
       // A retry queued for an older failure must not run again after this.

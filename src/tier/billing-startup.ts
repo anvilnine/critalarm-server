@@ -1,7 +1,8 @@
 import type Database from "better-sqlite3";
 import type { Config, ReadsSetting } from "../config.js";
 import type { Clock } from "../incident/types.js";
-import { BillingReads, DEFAULT_REQUEST_GAP_MS } from "./billing-reads.js";
+import { BillingReads } from "./billing-reads.js";
+import { DEFAULT_REQUEST_GAP_MS, linkedBillingIds, readBillingIds, READ_TIMEOUT_MS, SWEEP_INTERVAL_MS } from "./billing-sweep.js";
 import { ShadowReads } from "./billing-shadow.js";
 import type { StoreReadConfig } from "./entitlement-read.js";
 import { reconcileAccount, reconcileAll, startReconcileSweep, type ReconcileDependencies } from "./reconcile.js";
@@ -54,14 +55,9 @@ export interface Billing {
   afterMerge(accountId: string): Promise<void>;
 }
 
-// Daily, the same as the reconcile sweep.
-const SWEEP_INTERVAL_MS = 24 * 60 * 60 * 1_000;
 // How often the queue is looked at for a retry that has come due. A webhook
 // does not wait for this: it wakes the scan itself.
 const SCAN_INTERVAL_MS = 10_000;
-const READ_TIMEOUT_MS = 30_000;
-
-const sleep = (ms: number) => new Promise<void>((resolve) => { setTimeout(resolve, ms); });
 
 export function createBilling(config: Config, options: BillingOptions): Billing {
   const { db, clock, fetch } = options;
@@ -91,18 +87,6 @@ export function createBilling(config: Config, options: BillingOptions): Billing 
 
   const api: StoreReadConfig = { ...config.revenueCatApi, packEntitlements: config.revenueCatPackEntitlements ?? {} };
   const readTimeoutMs = options.readTimeoutMs ?? READ_TIMEOUT_MS;
-  const linked = (accountId?: string): string[] => {
-    const rows = accountId === undefined
-      ? db.prepare("SELECT app_user_id FROM account_billing_ids ORDER BY app_user_id").all()
-      : db.prepare("SELECT app_user_id FROM account_billing_ids WHERE account_id = ? ORDER BY app_user_id").all(accountId);
-    return (rows as { app_user_id: string }[]).map((row) => row.app_user_id);
-  };
-  const each = async (appUserIds: string[], read: (appUserId: string) => Promise<unknown>): Promise<void> => {
-    for (const [index, appUserId] of appUserIds.entries()) {
-      if (index > 0 && gap > 0) await sleep(gap);
-      await read(appUserId);
-    }
-  };
   const daily = (run: () => Promise<void>): () => void => {
     const guarded = () => { void run().catch((error: unknown) => { console.error("revenuecat daily read failed", error); }); };
     guarded();
@@ -116,7 +100,7 @@ export function createBilling(config: Config, options: BillingOptions): Billing 
     // have made. Then one logged read for each customer.
     const sweep = async () => {
       await reconcileAll(reconcile);
-      await each(linked(), (appUserId) => shadow.read(appUserId, "sweep"));
+      await readBillingIds(linkedBillingIds(db), gap, (appUserId) => shadow.read(appUserId, "sweep"));
     };
     return {
       mode,
@@ -125,13 +109,13 @@ export function createBilling(config: Config, options: BillingOptions): Billing 
       sweep,
       afterMerge: async (accountId) => {
         await reconcileAccount(reconcile, accountId);
-        await each(linked(accountId), (appUserId) => shadow.read(appUserId, "sweep"));
+        await readBillingIds(linkedBillingIds(db, accountId), gap, (appUserId) => shadow.read(appUserId, "sweep"));
       },
     };
   }
 
   const reads = new BillingReads({ db, clock, fetch, api, requestGapMs: gap, readTimeoutMs });
-  const sweep = () => each(linked(), (appUserId) => reads.read(appUserId, "sweep"));
+  const sweep = () => readBillingIds(linkedBillingIds(db), gap, (appUserId) => reads.read(appUserId, "sweep"));
   return {
     mode,
     storeReads: { mode, reads },
@@ -143,6 +127,6 @@ export function createBilling(config: Config, options: BillingOptions): Billing 
       return () => { clearInterval(scanner); stopDaily(); };
     },
     sweep,
-    afterMerge: (accountId) => each(linked(accountId), (appUserId) => reads.read(appUserId, "sweep")),
+    afterMerge: (accountId) => readBillingIds(linkedBillingIds(db, accountId), gap, (appUserId) => reads.read(appUserId, "sweep")),
   };
 }

@@ -1,5 +1,5 @@
-import { randomUUID } from "node:crypto";
 import { z } from "zod";
+import { applyBillingTier } from "./account-tier.js";
 import type { Tier, TierDependencies } from "./types.js";
 
 const eventSchema = z.object({
@@ -17,8 +17,6 @@ const eventSchema = z.object({
 }).passthrough();
 
 export type RevenueCatEvent = z.infer<typeof eventSchema>;
-
-const RANK: Record<Tier, number> = { free: 0, relay: 1, hosted: 2 };
 
 export function parseRevenueCatEvent(value: unknown): RevenueCatEvent {
   return eventSchema.parse(value);
@@ -67,48 +65,6 @@ export function resolveAccount(deps: Pick<TierDependencies, "db">, appUserId: st
   return followMerge(deps, account.id);
 }
 
-// The highest tier any of this account's billing ids pays for. Never
-// last-write-wins: after a merge of two paying accounts, one lapsing must not
-// take the other's subscription down with it.
-//
-// The account merge (src/v1/accounts.ts) recomputes the tier the same way once
-// it has moved the billing ids, so this takes the database alone rather than
-// the whole TierDependencies: the merge route has no ids generator and no
-// RevenueCat config, and neither is read here.
-export function highestEntitledTier(deps: Pick<TierDependencies, "db">, accountId: string): Tier {
-  const rows = deps.db.prepare("SELECT entitled_tier FROM account_billing_ids WHERE account_id = ?").all(accountId) as { entitled_tier: Tier }[];
-  return rows.reduce<Tier>((best, row) => (RANK[row.entitled_tier] > RANK[best] ? row.entitled_tier : best), "free");
-}
-
-// Whether `tier` pays for more than `than`. The account merge asks, because a
-// merge only ever raises a tier, and the ranking is not a thing to write down
-// in two places.
-export function isHigherTier(tier: Tier, than: Tier): boolean {
-  return RANK[tier] > RANK[than];
-}
-
-// The account's tier after one billing id's row was written. Every path that
-// writes a row decides here: the event path below, the store read
-// (billing-reads.ts) and the daily sweep (reconcile.ts).
-//
-// `highest` is not written blindly, because an account can be on a paid tier
-// that none of its billing rows carries: a merge only ever raises a tier, and
-// a tier can be set by hand.
-//
-//   raise  whenever `highest` is above the account's tier.
-//   lower  only when this billing id was a source of the tier being removed:
-//          its own row held a tier at least as high as the account's before
-//          the write, and holds a lower one now.
-//   else   the account's tier is left alone.
-//
-// So an id whose row paid for nothing can never lower the account, whatever
-// the store says about it, and an account whose tier comes from no billing row
-// is never lowered by an event, a read or the sweep.
-export function accountTierAfter(tiers: { current: Tier; highest: Tier; rowBefore: Tier; rowAfter: Tier }): Tier {
-  const wasSource = isHigherTier(tiers.rowBefore, tiers.rowAfter) && !isHigherTier(tiers.current, tiers.rowBefore);
-  return isHigherTier(tiers.highest, tiers.current) || wasSource ? tiers.highest : tiers.current;
-}
-
 export function applyRevenueCatEvent(deps: TierDependencies, event: RevenueCatEvent): void {
   const body = event.event;
   const receivedAt = deps.clock.now();
@@ -143,13 +99,9 @@ export function applyRevenueCatEvent(deps: TierDependencies, event: RevenueCatEv
 
     const current = deps.db.prepare("SELECT tier FROM accounts WHERE id = ?").get(accountId) as { tier: Tier };
     // An id with no row until this event paid for nothing before it.
-    const next = accountTierAfter({ current: current.tier, highest: highestEntitledTier(deps, accountId), rowBefore: link?.entitled_tier ?? "free", rowAfter: tier });
-    if (next === current.tier) return;
-    deps.db.prepare("UPDATE accounts SET tier = ? WHERE id = ?").run(next, accountId);
-    // "Tier became free" answers no support ticket. "Tier became free because
-    // event X for billing id Y at time Z" closes one.
-    deps.db
-      .prepare("INSERT INTO tier_changes (id, account_id, from_tier, to_tier, reason, event_id, changed_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
-      .run(`tch_${randomUUID()}`, accountId, current.tier, next, `revenuecat ${body.type} for ${body.app_user_id}`, eventId, receivedAt);
+    applyBillingTier(deps.db, {
+      accountId, current: current.tier, rowBefore: link?.entitled_tier ?? "free", rowAfter: tier,
+      reason: `revenuecat ${body.type} for ${body.app_user_id}`, eventId, changedAt: receivedAt,
+    });
   })();
 }

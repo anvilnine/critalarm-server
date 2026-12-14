@@ -1,8 +1,8 @@
-import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
 import { z } from "zod";
 import type { Clock } from "../incident/types.js";
-import { accountTierAfter, highestEntitledTier, isHigherTier } from "./revenuecat.js";
+import { applyBillingTier, isHigherTier } from "./account-tier.js";
+import { DEFAULT_REQUEST_GAP_MS, linkedBillingIds, readBillingIds, READ_TIMEOUT_MS, SWEEP_INTERVAL_MS } from "./billing-sweep.js";
 import type { Tier } from "./types.js";
 
 // Guard 4 of planning/accounts-plan.md section 8: read entitlements back from
@@ -34,22 +34,9 @@ type LiveDependencies = ReconcileDependencies & { revenueCatApi: RevenueCatApiCo
 
 export const API_ORIGIN = "https://api.revenuecat.com";
 
-// RevenueCat v2 allows 480 Customer Information requests a minute, which is 8 a
-// second. Source: https://www.revenuecat.com/docs/api-v2
-// Waiting 250ms between reads asks at most 4 a second and leaves half the
-// budget for everything else that touches a customer.
-const DEFAULT_REQUEST_GAP_MS = 250;
-
-// Nightly. Q6 of planning/revenuecat-setup.md: "Nightly is plenty at our size."
-const DEFAULT_INTERVAL_MS = 24 * 60 * 60 * 1_000;
-
 // Enough pages for any customer a person could really hold. The list is one
 // entitlement per product tier, so page two is already theoretical.
 export const MAX_PAGES = 10;
-// How long RevenueCat gets to answer one page. The same 30 seconds the queued
-// reads use (tier/billing-startup.ts). Running out of time is a failed read:
-// it is logged with reason "network" and nothing is written.
-const READ_TIMEOUT_MS = 30_000;
 
 export const activeEntitlementsSchema = z.object({
   items: z.array(z.object({
@@ -142,19 +129,10 @@ function applyTier(deps: LiveDependencies, appUserId: string, tier: Tier): void 
     }
     const current = deps.db.prepare("SELECT tier FROM accounts WHERE id = ?").get(link.account_id) as { tier: Tier } | undefined;
     if (current === undefined) return;
-    // The same ranking and the same rule the webhook uses, never a second one:
-    // an account can hold several subscriptions and one lapsing must not take
-    // the others down, and an id that did not pay for the account's tier must
-    // not take it away. The sweep comes back to every id every day, so without
-    // the rule a tier set by hand would last until the next run.
-    const next = accountTierAfter({ current: current.tier, highest: highestEntitledTier(deps, link.account_id), rowBefore: link.entitled_tier, rowAfter: tier });
-    if (next === current.tier) return;
-    deps.db.prepare("UPDATE accounts SET tier = ? WHERE id = ?").run(next, link.account_id);
-    // Guard 5. event_id is null because no webhook caused this, and the reason
-    // says the sweep did it, so a support question has an answer.
-    deps.db
-      .prepare("INSERT INTO tier_changes (id, account_id, from_tier, to_tier, reason, event_id, changed_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
-      .run(`tch_${randomUUID()}`, link.account_id, current.tier, next, `revenuecat reconcile for ${appUserId}`, null, at);
+    applyBillingTier(deps.db, {
+      accountId: link.account_id, current: current.tier, rowBefore: link.entitled_tier, rowAfter: tier,
+      reason: `revenuecat reconcile for ${appUserId}`, eventId: null, changedAt: at,
+    });
   })();
 }
 
@@ -166,33 +144,28 @@ export async function reconcileBillingId(deps: LiveDependencies, appUserId: stri
   applyTier(deps, appUserId, tier);
 }
 
-const sleep = (ms: number) => new Promise<void>((resolve) => { setTimeout(resolve, ms); });
-
-async function reconcileEach(deps: LiveDependencies, appUserIds: string[]): Promise<void> {
+function reconcileEach(deps: LiveDependencies, appUserIds: string[]): Promise<void> {
   const gap = deps.requestGapMs ?? DEFAULT_REQUEST_GAP_MS;
-  for (const [index, appUserId] of appUserIds.entries()) {
-    if (index > 0 && gap > 0) await sleep(gap);
-    await reconcileBillingId(deps, appUserId);
-  }
+  return readBillingIds(appUserIds, gap, (appUserId) => reconcileBillingId(deps, appUserId));
 }
 
 // Every billing id we know about. account_billing_ids is the list of ids worth
 // asking about: an account with no row there has never bought anything.
 export async function reconcileAll(deps: ReconcileDependencies): Promise<void> {
   if (deps.revenueCatApi === undefined) return;
-  const rows = deps.db.prepare("SELECT app_user_id FROM account_billing_ids ORDER BY app_user_id").all() as { app_user_id: string }[];
-  await reconcileEach({ ...deps, revenueCatApi: deps.revenueCatApi }, rows.map((row) => row.app_user_id));
+  const ids = linkedBillingIds(deps.db);
+  await reconcileEach({ ...deps, revenueCatApi: deps.revenueCatApi }, ids);
 }
 
 // Every billing id one account holds. Called after a merge, because the
 // surviving account now holds ids it did not have a moment ago.
 export async function reconcileAccount(deps: ReconcileDependencies, accountId: string): Promise<void> {
   if (deps.revenueCatApi === undefined) return;
-  const rows = deps.db.prepare("SELECT app_user_id FROM account_billing_ids WHERE account_id = ? ORDER BY app_user_id").all(accountId) as { app_user_id: string }[];
-  await reconcileEach({ ...deps, revenueCatApi: deps.revenueCatApi }, rows.map((row) => row.app_user_id));
+  const ids = linkedBillingIds(deps.db, accountId);
+  await reconcileEach({ ...deps, revenueCatApi: deps.revenueCatApi }, ids);
 }
 
-export function startReconcileSweep(deps: ReconcileDependencies, intervalMs = DEFAULT_INTERVAL_MS): () => void {
+export function startReconcileSweep(deps: ReconcileDependencies, intervalMs = SWEEP_INTERVAL_MS): () => void {
   // Dormant, and dormant means silent. No key means no RevenueCat, which is
   // every self-hosted server, and those must not carry a timer or a warning
   // about something they will never be configured for.

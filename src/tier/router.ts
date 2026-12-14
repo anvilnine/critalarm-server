@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import type { Context } from "hono";
 import { z } from "zod";
 import { authenticateDevice, bearerFromHeader, joinBearerFromHeader, ownDevice } from "./auth.js";
+import { linkedBillingIds } from "./billing-sweep.js";
 import { CapError, capsFor } from "./caps.js";
 import { deleteDevice, deviceUpdateSchema, registerDevice, registrationSchema, subscribeDevice, subscriptionSchema, unsubscribeDevice, updateDevice } from "./devices.js";
 import { deleteDeviceTokens, putDeviceToken, tokenKindSchema, tokenSchema } from "./device-tokens.js";
@@ -35,8 +36,7 @@ async function requestJson(request: Request, maxBytes: number = SMALL_JSON_BYTES
 function refreshIds(deps: TierDependencies, accountId: string): string[] {
   const ids = [accountId];
   const add = (id: string) => { if (!ids.includes(id)) ids.push(id); };
-  const linked = deps.db.prepare("SELECT app_user_id FROM account_billing_ids WHERE account_id = ? ORDER BY app_user_id").all(accountId) as { app_user_id: string }[];
-  for (const row of linked) add(row.app_user_id);
+  for (const id of linkedBillingIds(deps.db, accountId)) add(id);
   // A merge keeps chains one hop long. The bound is here so a cycle written by
   // hand cannot spin forever.
   let frontier = [accountId];
