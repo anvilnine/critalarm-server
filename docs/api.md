@@ -1,7 +1,9 @@
 # Crit Alarm Server: API Contract
 
-**Version:** 1.28.0
+**Version:** 1.29.0
 **Status:** draft, 2026-09-23. Lives in `critalarm-server/docs/api.md`. The app's client code and tests pin to this file. Changes here are versioned changes.
+
+**1.29.0** adds five things, all additive. First, `GET /v1/info` may carry `features`, a list of what the server does beyond 1.28.0 (§3.4). Second, `X-Actions` and JSON `actions` are stored and returned as `actions` on the message object, up to 3 `view` or `http` buttons, never failing a publish and never acknowledging (§1.3). Third, a topic may carry a heartbeat: a job pings `/v1/ping/{topic}` with a topic token, and a late ping publishes priority 5 to the topic through the normal path (§3.10). Fourth, a device may ask the relay to watch its self-hosted server and ring it, through the relay's own incident engine, when the server stops answering (§4.6). Fifth, the relay keeps delivery receipts for alarms on `hosted` accounts (§4.7). A message the server made carries `source` (§1.6). The operator gets `critalarm counts` (§4.4). No route, field or status that exists changes meaning. An app built before 1.29.0 sends nothing new, ignores `features`, `actions` and `source`, and behaves as before.
 
 **1.28.0** closes a way in to a signed-in account and lets a person see and manage how they sign in (§3.7, §1.8). Four changes. First, `POST /v1/account/link` with `intent: "link"` on an account that already holds an identity needs `proof_token`, a live session of an identity already on that account, and answers `409 {"error":"proof required"}` without one. Until now the device token alone was enough, so anyone holding an unlocked handset could add their own Apple or Google identity to its account. Second, `GET /v1/account/identities` lists the ways to sign in that the device's account holds. Third, `DELETE /v1/account/identities/{identity_id}` removes one, never the last. Fourth, in `hosted` mode a publish to a topic whose account has no device left answers `410` `41001` and opens no incident, where it used to answer `200` and ring nobody. An app built before 1.28.0 can no longer add a second provider and shows its ordinary failure message. Signing in, merging, switching and deleting are unchanged.
 
@@ -104,14 +106,63 @@ Header names are case-insensitive. Each has ntfy's aliases.
 | `X-Tags` | `Tags`, `tag`, `ta` | comma list | - | stored, shown in app; emoji shortcodes rendered like ntfy |
 | `X-Click` | `Click` | URL | - | opened on tap |
 | `X-Markdown` | `Markdown`, `md` | `true`/`1`/`yes` | off | body rendered as markdown in app |
+| `X-Actions` | `Actions`, `Action` | action list | none | buttons shown on the message in the app (below) |
 
 Priority name → number: `min`=1, `low`=2, `default`=3, `high`=4, `urgent`=5, `max`=5.
 
 Also accepted via query string with the same short names: `?t=`, `?p=`, `?ta=`, `?m=` (message).
 
+**Action buttons.** A publish may carry up to 3 actions, in ntfy's short form in the header or
+as a JSON array in `actions` (§1.5):
+
+```
+X-Actions: view, Open dashboard, https://critalarm.app/status; http, Restart backup, https://critalarm.app/hooks/restart, method=POST, headers.X-Key=abc, body={"job":"nightly"}
+```
+
+```
+"actions": [
+  { "action":"view", "label":"Open dashboard", "url":"https://critalarm.app/status" },
+  { "action":"http", "label":"Restart backup", "url":"https://critalarm.app/hooks/restart",
+    "method":"POST", "headers":{ "X-Key":"abc" }, "body":"{\"job\":\"nightly\"}" }
+]
+```
+
+Actions are separated by `;` and fields by `,`. The header also takes ntfy's long form, where
+every field is written `key=value` (`action=view, label=Open dashboard, url=...`), and a value
+that holds a comma or a semicolon may be quoted with `"` or `'`, as ntfy reads them.
+
+| Field | Applies to | Rule |
+|---|---|---|
+| `action` | both | `view` or `http`. Any other kind is dropped |
+| `label` | both | required. Trimmed, then cut to 40 characters |
+| `url` | both | required, at most 2048 bytes. `view`: scheme `https` or `http`. `http`: scheme `https` only |
+| `method` | `http` | `GET`, `POST`, `PUT`, `PATCH` or `DELETE`. Default `POST` |
+| `headers` | `http` | at most 10. Names of letters, digits and `-`, values at most 1024 bytes |
+| `body` | `http` | a string, at most 2048 bytes |
+
+**An action never fails the publish.** A malformed action, an action over a limit, a fourth
+action and a kind the server does not take are dropped, and the rest of the publish goes on as
+it would without them. A header that cannot be read at all is dropped whole. The header value
+may be at most 4096 bytes, and a longer one is dropped whole, never answered with `413`.
+ntfy options this server does not take (`clear`, `intent`, `extras` and any other) are dropped
+from the action, which is kept.
+
+**An action never acknowledges and never closes an incident.** An `http` action whose `url` has
+the same scheme, host and port as this server's `base_url` is dropped. The app runs an action
+only when the person taps it. It sends exactly the method, headers and body the action holds,
+and never adds a credential, a cookie or a device token of its own. Running an action changes
+no incident state on any server.
+
+**What is stored and returned.** The actions kept are stored with the message and returned in
+`actions` on the message object, wherever a message object appears: the publish response
+(§1.6), the poll (§2) and an incident's `messages` (§3.2). A message without actions has no
+`actions` field. `headers` and `body` are returned as stored to anyone who can read the
+message, which is the topic's token holders and the account's management credential. They are
+never written to a log and never put in a push (§5), whatever `relay_content` says.
+
 ### 1.4 Headers accepted and ignored (v1)
 
-`X-Actions`, `X-Attach`, `X-Filename`, `X-Icon`, `X-Email`, `X-Call`, `X-Delay`/`At`/`In`, `X-Template`, `X-Cache`, `X-Firebase`, `X-UnifiedPush`. Accepting them keeps existing ntfy integrations from erroring. Returning `200` for a delayed message that is not actually delayed is wrong, so `X-Delay` specifically returns `400 {"error":"scheduled delivery not supported"}`.
+`X-Attach`, `X-Filename`, `X-Icon`, `X-Email`, `X-Call`, `X-Delay`/`At`/`In`, `X-Template`, `X-Cache`, `X-Firebase`, `X-UnifiedPush`. Accepting them keeps existing ntfy integrations from erroring. Returning `200` for a delayed message that is not actually delayed is wrong, so `X-Delay` specifically returns `400 {"error":"scheduled delivery not supported"}`.
 
 ### 1.5 JSON publish
 
@@ -131,7 +182,9 @@ Authorization: Bearer tk_...
 }
 ```
 
-Unknown fields ignored. `actions`, `attach`, `delay`, `email`, `call` accepted and ignored except `delay` → `400`.
+Unknown fields ignored. `actions` is taken as described in §1.3 and is no longer ignored. `attach`, `email` and `call` stay accepted and ignored, and `delay` still answers `400`.
+
+`POST /v1/topics/{name}/send` (§3.5) does not take `actions` in this version. An `actions` field there is ignored, as any unknown field is.
 
 ### 1.6 Response
 
@@ -151,11 +204,14 @@ Content-Type: application/json
   "tags":     ["warning"],
   "click":    "https://...",      // present only when the publish set it
   "markdown": true,               // present only when the publish set it
-  "incident_id": "inc_9a8b7c"     // Crit Alarm extension. present only when an incident was opened or joined
+  "incident_id": "inc_9a8b7c",    // Crit Alarm extension. present only when an incident was opened or joined
+  "actions": [ { "action":"view", "label":"Open dashboard", "url":"https://critalarm.app/status" } ],
+                                  // present only when an action was kept (§1.3)
+  "source": "heartbeat"           // Crit Alarm extension. present only on a message the server made (§3.10, §4.6)
 }
 ```
 
-Field set and order match ntfy's message object so ntfy client libraries parse it unchanged. `incident_id` is additive.
+Field set and order match ntfy's message object so ntfy client libraries parse it unchanged. `incident_id` is additive. `actions` uses ntfy's field name and shape. `source` is additive, like `incident_id`: `heartbeat` for a late heartbeat (§3.10), `watchdog` for a server that stopped answering (§4.6).
 
 **Ids are opaque.** Every id is a prefix and a UUID: `m_`, `inc_`, `tok_`, `acc_`, `top_`, and the credential prefixes `tk_`, `dv_`, `ad_`, `rk_`. The short ids in these examples are for readability. Do not size a column, a buffer, or a regex to them; treat an id as a string of unbounded length.
 
@@ -185,7 +241,7 @@ ntfy's shape:
 
 **A topic nobody can hear.** In `hosted` mode, a publish to a topic whose account has no device answers `410` `41001`. No message is stored and no incident opens. Publishing authenticates on the topic token alone, so before 1.28.0 a topic whose last device had left its account kept answering `200` and woke nobody. The tokens are not revoked: the moment a device is on the account again, by signing in or by a join code, the same token publishes as before. `selfhosted` and `relay` modes never answer this, because a self-hosted server holds no devices to count. The poll routes (§2) are unaffected.
 
-Publishing is rate limited to **30 requests per 60 seconds per IP**. Over that returns `42901`. The window is a rolling 60 seconds, not a clock minute. `POST /v1/topics/{name}/send` (§3.5) and `POST /v1/test` (§3.3) count in the same window, so 30 calls across all three publish routes is the limit.
+Publishing is rate limited to **30 requests per 60 seconds per IP**. Over that returns `42901`. The window is a rolling 60 seconds, not a clock minute. `POST /v1/topics/{name}/send` (§3.5) and `POST /v1/test` (§3.3) count in the same window, so 30 calls across all three publish routes is the limit. A heartbeat ping (§3.10) has its own limit and does not count in this window.
 
 **Which IP.** The address a rate limit counts is the one that opened the connection, unless the server setting `behind-proxy` (`BEHIND_PROXY`) says who may report the client's address instead:
 
@@ -202,14 +258,18 @@ A reported value that is not an IP address falls back to the socket peer. `X-Rea
 | Route | Limit | Over the limit |
 |---|---|---|
 | `POST /`, `POST`/`PUT /{topic}` (§1) | 4096 bytes. `?m=`, the title, the tags and the click URL are held to 4096 bytes each too | `413` `41301` |
+| `GET`/`POST /v1/ping/{topic}` (§3.10) | 4096 bytes | `413` `41301` |
 | `POST /v1/topics/{name}/send` (§3.5) | 64 KiB, and 4096 bytes of `message` | `413` `41301` |
 | `POST /relay/v1/push` (§4.1) | 64 KiB | `400 {"error":"invalid request"}` |
 | `POST /relay/v1/servers` (§4.1) | 4096 bytes | `400 {"error":"invalid request"}` |
 | `POST /webhooks/revenuecat` (§4.3) | 256 KiB, read only after the secret matched | `400 {"error":"invalid request"}` |
 | `POST /relay/v1/devices/{device_id}/checks/{check_id}/receipt` (§4.5) | 16 KiB | read as a receipt with no notes |
+| `POST /relay/v1/devices/{device_id}/alarms/{incident_id}/receipt` (§4.7) | 16 KiB | read as a receipt with no `at` |
 | `/api/auth/*`, the sign-in surface (§3.7) | 16 KiB | `400 {"error":"invalid request"}` |
 | `POST /v1/account/cancel-reason` (§3.9) | 8192 bytes, checked after the credential, the request limit and the tier | `413 {"error":"request too large"}` |
 | every other route that takes a JSON body | 16 KiB | `400 {"error":"invalid request"}` |
+
+`X-Actions` is held to 4096 bytes like the title, the tags and the click URL, and a longer one is dropped (§1.3) where those answer `413`.
 
 Errors outside ntfy's shape carry a plain `{"error":"..."}` and no numeric code. The ones a client will meet:
 
@@ -223,8 +283,11 @@ Errors outside ntfy's shape carry a plain `{"error":"..."}` and no numeric code.
 | `{"error":"not found"}` | `404`, including a row owned by another account |
 | `{"error":"cap","cap":"..."}` | `429` from a cap (§4.2) |
 | `{"error":"pack","pack":"..."}` | `403` from a route that needs a pack the account does not hold (§4.2). No route answers it in 1.19.0 |
-| `{"error":"tier","tier":"..."}` | `403` from a route that needs a tier the account is not on. `tier` names the tier the route needs (§4.5) |
-| `{"error":"invalid base_url"}` | `400` from relay registration when `base_url` breaks the rules in §4.1 |
+| `{"error":"tier","tier":"..."}` | `403` from a route that needs a tier the account is not on. `tier` names the tier the route needs (§4.5, §4.7) |
+| `{"error":"invalid base_url"}` | `400` from relay registration, or from a watchdog enrolment (§4.6), when `base_url` breaks the rules in §4.1 |
+| `{"error":"server not registered"}` | `422` from a watchdog enrolment whose `base_url` holds no live relay key (§4.6) |
+| `{"error":"server not answering"}` | `422` from a watchdog enrolment whose first check failed (§4.6) |
+| `{"error":"no heartbeat"}` | `404` from a ping to a topic with no heartbeat (§3.10) |
 | `{"error":"challenge failed"}` | `422` from relay registration when the relay could not confirm the challenge at `base_url` (§4.1) |
 | `{"error":"registration closed"}` | `403` from relay registration when the relay's operator has closed it (§4.1) |
 | `{"error":"topic mismatch"}` | `403` from a relay push whose `topic_hash` is not the hash of `topic` under the key's `base_url` (§4.1) |
@@ -243,6 +306,8 @@ Authorization: Bearer dv_...     # or the management credential, relay and hoste
 ```
 
 Returns newline-delimited JSON, one message object per line (shape as §1.6), oldest first. `since` omitted = last 12 hours. `poll=1` is required; streaming (`/json` without `poll`, `/sse`, `/ws`, `/raw`) is **not supported in v1** and returns `501`.
+
+A message object may carry `actions` (§1.3) and `source` (§1.6).
 
 The app uses this for priority 1 to 3 history and for filling gaps after reconnect.
 
@@ -387,6 +452,8 @@ poll route (§2), no message id, duration or `all` form is accepted here.
 `selfhosted` server has no window.
 
 
+Each message in `messages` may carry `actions` (§1.3) and `source` (§1.6).
+
 State machine:
 
 ```
@@ -411,12 +478,27 @@ Publishes a priority-5 message titled `Crit Alarm test` to the topic through the
 GET /v1/info                                 // no auth
 → 200 { "name":"critalarm", "version":"0.1.0", "base_url":"https://alerts.example.com",
         "relay_url":"https://relay.critalarm.app", "relay_content":"none",
-        "mode":"selfhosted" | "relay" | "hosted" }
+        "mode":"selfhosted" | "relay" | "hosted",
+        "features":["actions","heartbeat"] }          // 1.29.0
 ```
 
 The app calls this first when a server URL is added, to validate the URL and read `base_url` for hash derivation.
 
 **`mode` is a setting, not a guess.** The operator sets it to `hosted`, `relay` or `selfhosted`. When it is absent the server infers it from whether push credentials and a relay URL are configured, which is what earlier versions always did. Inference gets one case wrong: an operator who self-hosts with their own APNs key has a push provider and no relay URL, so they are inferred as `relay`, which switches on anonymous accounts, caps and billing on their own hardware. Such an operator sets `mode: selfhosted` explicitly.
+
+**`features` names what this server does beyond 1.28.0.** It is a list of strings. A server
+built before 1.29.0 leaves the field out, and a client reads a missing field as an empty list.
+A client treats a name it does not know as absent. The names in 1.29.0:
+
+| Name | Served by | Section |
+|---|---|---|
+| `actions` | every mode | §1.3, §1.6 |
+| `heartbeat` | every mode | §3.10 |
+| `watchdog` | `relay`, `hosted` | §4.6 |
+| `receipts` | `relay`, `hosted` | §4.7 |
+
+A phone asks its own server about `actions` and `heartbeat`. It asks the relay it registered
+with (the server's `relay_url`, `GET /v1/info` on that host) about `watchdog` and `receipts`.
 
 ### 3.5 Send to a topic
 
@@ -610,7 +692,7 @@ An account with no identity is deleted on `dv_` alone. Every device on it holds 
 
 Only an `open` incident blocks. An `acked` one does not: nothing is ringing, and a person must never be stuck unable to leave.
 
-The erase covers the account, every tombstone that points at it, its devices and their push tokens, its topics with their tokens, messages and incidents, its billing ids, its packs, its devices' weekly check state and rounds, its cancel answers (§3.9) and those of every tombstone that points at it, in the same transaction, and every sign-in identity on it with their sessions and provider tokens. Billing events stay as the dedup log with their account reference cleared, so a late webhook still finds its event id and applies nothing (§4.3). Before erasing, the server asks Apple and Google to revoke the provider tokens it holds. That call is best effort and never blocks the delete.
+The erase covers the account, every tombstone that points at it, its devices and their push tokens, its topics with their tokens, messages and incidents, its billing ids, its packs, its devices' weekly check state and rounds, their watches (§4.6) and delivery receipts (§4.7), its topics' heartbeats (§3.10), its cancel answers (§3.9) and those of every tombstone that points at it, in the same transaction, and every sign-in identity on it with their sessions and provider tokens. Billing events stay as the dedup log with their account reference cleared, so a late webhook still finds its event id and applies nothing (§4.3). Before erasing, the server asks Apple and Google to revoke the provider tokens it holds. That call is best effort and never blocks the delete.
 
 After `204` every credential of the account is dead: `dv_`, `aj_` and every `tk_`. The app treats it like signing out and registers again with a new `device_id`. The other devices on the account get `401` on their next call and do the same.
 
@@ -690,6 +772,119 @@ POST /v1/account/cancel-reason
 **The request limit.** An account may make at most 30 calls to this route in any rolling hour. Every call that passes the credential check counts, whatever its outcome, so repeats and refused calls are limited too. A call the limit itself refuses is not counted. A legitimate client makes at most 16: two phones, each with two first-time calls and three retries of each. The count is kept in memory by the server process and a restart clears it. It is a best-effort brake on a loop, not a quota. What bounds the stored data is the rule of one answer per account per 30 days.
 
 **What is stored, and for how long.** The account id, the time the answer was first stored, the reason, the text, the app version, the platform and the time it last changed. Not stored: topic names, device ids, message content, a sign-in email, an IP address. The request log shows the path and the status and never the body. No route returns an answer. The operator reads answers with `critalarm cancel-answers` (§4.4). An answer is kept for 365 days after it was first stored and is then deleted by the same prune as history, which runs every hour (§4.2). It is deleted with the account: `DELETE /v1/account` and the operator erase (§3.7, §4.4) delete the cancel answers of the surviving account and of every account in its tombstone family, in the same transaction as the account. A merge or a switch leaves an answer on the account it was written on, which is why the erase reaches the tombstones. The text is the person's own words and can name anything. It is never sent to a third party.
+
+### 3.10 Heartbeat
+
+A heartbeat makes a topic ring when a job stops reporting. The job pings the topic on a
+schedule. When a ping is late the server publishes a priority-5 message to the topic through
+the same path as `POST /{topic}` (§1), so §1.7 decides what happens: an incident on a topic
+with the critical switch on, a heads-up on a topic with it off.
+
+```
+GET    /v1/topics/{name}/heartbeat
+→ 200 { "enabled":true, "period_s":86400, "grace_s":3600,
+        "state":"new"|"up"|"late",
+        "last_ping_at":1765400000, "due_at":1765490000, "late_at":null,
+        "ping_url":"https://api.critalarm.app/v1/ping/backups" }
+→ 200 { "enabled":false }                    // the topic has no heartbeat
+→ 404 {"error":"not found"}
+
+PUT    /v1/topics/{name}/heartbeat
+  { "period_s":86400, "grace_s":3600 }       // both required
+→ 200 { ...heartbeat }
+→ 400 {"error":"invalid request"}            // a value missing or out of range
+→ 404 {"error":"not found"}
+
+DELETE /v1/topics/{name}/heartbeat
+→ 204                                        // also when the topic had none
+→ 404 {"error":"not found"}
+```
+
+These three routes take the management credential like the rest of §3, with the same
+scoping: a topic of another account answers `404`.
+
+| Field | Meaning |
+|---|---|
+| `period_s` | how often the job pings. 60 to 2592000 (30 days) |
+| `grace_s` | how long past `period_s` the server waits before it calls a ping late. 60 to 86400 |
+| `state` | `new`: no ping yet. `up`: the last ping was on time. `late`: the server published for a missed ping and no ping has come since |
+| `last_ping_at` | epoch seconds of the last ping, or `null` |
+| `due_at` | the second after which the next ping is late, or `null` while `state` is `new` |
+| `late_at` | when the server published for the current late state, or `null` |
+| `ping_url` | where the job pings. Built from `base_url`. It holds no token |
+
+A value out of range on `PUT` answers `400` and changes nothing. This differs from
+`PATCH /v1/topics/{name}` (§3.1), which ignores such values, because a heartbeat stored with a
+period the person did not ask for would ring at the wrong time. A `PUT` on a topic that already
+has a heartbeat replaces both numbers and keeps `state`, `last_ping_at` and `late_at`. When the
+state is `up`, `due_at` moves to `last_ping_at + period_s + grace_s`.
+
+**The ping.**
+
+```
+GET  /v1/ping/{topic}
+POST /v1/ping/{topic}
+  Authorization: Bearer tk_...               // or Basic, or ?auth=, as §1.2
+→ 200 { "ok":true, "due_at":1765490000 }
+→ 400 {"code":40001,"http":400,"error":"invalid topic name"}
+→ 401 {"code":40101,"http":401,"error":"unauthorized"}
+→ 404 {"error":"no heartbeat"}                // the topic exists and has no heartbeat
+→ 413 {"code":41301,"http":413,"error":"message too large"}
+→ 429 {"code":42901,"http":429,"error":"rate limited"}
+```
+
+**The ping takes a topic token, an exception to the rule at the top of §3.** A job holds a
+`tk_`, never a management credential. Any token of the topic pings it, in any of the three
+forms §1.2 accepts. A wrong or missing token answers `401` in ntfy's shape. The body is not
+stored and may be at most 4096 bytes. A ping publishes nothing, stores no message and never
+rings. It sets `last_ping_at`, sets `state` to `up` and moves `due_at` to
+`now + period_s + grace_s`.
+
+**Pings have their own rate limit:** 60 per rolling 60 seconds per client address (§1.8 says
+which address). They do not count in the publish window of §1.8, so a busy cron host can never
+use up the window an alarm needs.
+
+**When a ping is late.** The server checks heartbeats on the same schedule as incident timers.
+When the clock passes `due_at` with `state` `up`, the server sets `state` to `late`, sets
+`late_at`, and publishes one priority-5 message to the topic, as if `POST /{topic}` had been
+called with that priority. Its title is the topic name and its body says when the last ping
+came. The message carries `"source":"heartbeat"` (§1.6). Every rule of §1.7 and §1.8 applies to
+that publish:
+
+- Critical switch on: an incident opens, or joins the open one. The repeat loop, the
+  acknowledge, the desk timer and `max_ring_s` are the ones every incident has.
+- Critical switch off: a heads-up. On a `relay` or `hosted` server it counts against
+  `caps.p4_daily`, and over the cap nothing is stored or sent.
+- In `hosted` mode, an account with no device gets nothing, as §1.8 says for any publish.
+
+A heartbeat publishes once per late state. It publishes again only after a ping has set
+`state` back to `up` and that ping is late in turn.
+
+**A ping never acknowledges or closes an incident.** A ping that arrives while an incident is
+open or acked moves the heartbeat to `up` and leaves the incident to the person, who handles
+it like any other: "I'm up", then "At my desk".
+
+**A heartbeat with no ping yet never rings.** `state` stays `new` and `due_at` stays `null`
+until the first ping. Setting up the job can take longer than one period.
+
+**A restart counts as a ping only when the expected ping fell inside the downtime.** While it
+runs, the server writes the time it was last alive once a minute. On start, before its first
+check, it takes the downtime as the span from that time to the start. For every heartbeat in
+state `up` whose expected ping (`last_ping_at + period_s`) falls inside the downtime, and which
+no earlier restart has excused since its last ping, it moves `due_at` to
+`start + period_s + grace_s`. A job that pinged while the server could not answer is not called
+late for it. Every other heartbeat keeps its `due_at`, so a restart that misses no ping changes
+nothing, and a job that keeps missing is never excused twice in a row. The cost: a job that
+stopped during the downtime is found up to one period later than it would have been. A server
+that has no record of when it was last alive excuses nothing.
+
+**Deleting.** Deleting the topic deletes its heartbeat. Merging accounts (§3.7) keeps every
+topic's heartbeat with the topic. A heartbeat holds no credential of its own: revoking the
+token a job pings with stops the pings, and the heartbeat goes late.
+
+**Modes and plans.** Every mode serves §3.10, and a server that does reports `heartbeat` in
+`features` (§3.4). A self-hosted server has no cap on heartbeats. No tier changes how a late
+heartbeat rings.
 
 ## 4. Relay API
 
@@ -827,7 +1022,7 @@ An account can also carry a human identity, which is what §3.7 is for. Signing 
 
 **Caps are per account, not per device.** `caps.devices` is how many handsets the account may register. `caps.critical_topics` and `caps.p4_daily` are counted across the whole account. `caps.p4_daily` counts heads-ups per UTC day. A heads-up is a priority-4 message, or a priority-5 message on a topic whose `critical` switch is off. Two things count: a heads-up published on the account's own server (§1.7), and a `p4`, or a `p5` with no `incident_id`, relayed to it (§4.1). Nothing else counts, so an alarm never does. The cap keeps the name `p4_daily`. A registration that would exceed `caps.devices` returns `429 {"error":"cap","cap":"devices"}` and issues no token.
 
-**`critical_topics` counts topics with the critical switch on.** Not subscriptions, not topics in total. It is enforced in two places, each answering `429 {"error":"cap","cap":"critical_topics"}`:
+**`critical_topics` counts topics with the critical switch on.** Not subscriptions, not topics in total. A watchdog topic (§4.6) is not counted. It is enforced in two places, each answering `429 {"error":"cap","cap":"critical_topics"}`:
 
 | Where | When |
 |---|---|
@@ -859,7 +1054,7 @@ The app shows this as "N of M topics used", where N is the count of the account'
 
 These are launch guesses, set by gut and adjusted from relay metrics after 30 days. One rule is not a guess and never changes: **no tier caps the alarm.** There is no cap on incidents opened, on repeats, or on how long a critical alarm rings. Plans cap the things a team needs, not the thing one person came for.
 
-**`history_days` is a retention window, not a display hint.** On a `relay` or `hosted` server, incidents and messages older than the account's window are deleted on a schedule (at least once an hour) and are never returned by `GET /v1/incidents` (§3.2) or `GET /{topic}/json` (§2) in the meantime. An incident in state `open` or `acked` is never deleted, whatever its age, and neither are its messages; the window applies to `closed` and `expired` incidents and to messages with no incident. When a plan lapses the window shrinks to the free value and the next run prunes to it. The app shows the same window on the free tier and shows everything it holds on a paid tier: the phone keeps its own copy, so an upgrade reveals rows the server may already have deleted. `history_incidents` was removed in 1.16.0; a client that still reads it must treat its absence as no limit. A self-hosted server keeps whatever it keeps, is never sent a tier, and never deletes anything because of a cap.
+**`history_days` is a retention window, not a display hint.** On a `relay` or `hosted` server, incidents and messages older than the account's window are deleted on a schedule (at least once an hour) and are never returned by `GET /v1/incidents` (§3.2) or `GET /{topic}/json` (§2) in the meantime. An incident in state `open` or `acked` is never deleted, whatever its age, and neither are its messages; the window applies to `closed` and `expired` incidents and to messages with no incident. When a plan lapses the window shrinks to the free value and the next run prunes to it. The app shows the same window on the free tier and shows everything it holds on a paid tier: the phone keeps its own copy, so an upgrade reveals rows the server may already have deleted. `history_incidents` was removed in 1.16.0; a client that still reads it must treat its absence as no limit. A self-hosted server keeps whatever it keeps, is never sent a tier, and never deletes anything because of a cap. Delivery receipts (§4.7) follow the same window, counted from `accepted_at`.
 
 **Ring until acked has no cap field.** The app offers the "no limit" option when `tier != "free"` and disables it otherwise. The ring ceiling itself is the server's `max_ring_s` config, which the account holder owns.
 
@@ -937,6 +1132,8 @@ DELETE /relay/v1/devices/{device_id}
 ```
 
 Deleting a device never deletes the account, its topics or its `tk_` tokens, even when it was the last device. The account stays reachable through `aj_` or through sign-in. Two things need this route: signing out has to release the device server-side, or the handset holds a `device_id` the server knows with no token to prove it owns it and is locked out for good; and the iOS two-item migration has to retire the shared row that an iPhone and an iPad were both using, or that row lingers holding one of their push tokens and rings the wrong phone.
+
+Deleting a device also removes its watch (§4.6) and its delivery receipts (§4.7).
 
 Signing in is the recovery path for a lost token (§3.7). Someone who signs in on a replacement handset gets a new `device_id` and a new `dv_` attached to the account their identity points at. The storage rule above is still what keeps that path rare, because it is the only path back for someone who never signed up.
 
@@ -1060,6 +1257,42 @@ critalarm cancel-answers [--since YYYY-MM-DD]
 
 It prints the number of answers, then a count per reason, busiest first, then every answer that has text, newest first: the UTC date, the reason, the platform, the app version and the text on one line inside JSON quotes. It prints no account id. `--since` keeps answers first stored on or after that UTC date. A bad date exits non-zero and prints the usage line.
 
+**Counting what the server holds.** For the operator, who cannot read the app's analytics
+because they are off by default:
+
+```
+critalarm counts [--json]
+```
+
+It opens the database read-only, writes nothing and runs no migration. It prints one line per
+number, as `<name> <count>`, in a fixed order. `--json` prints one object with the same names
+as keys. The numbers:
+
+| Name | Counts |
+|---|---|
+| `accounts.by_tier.<tier>` | accounts that are not merged into another, per tier |
+| `accounts.created.<YYYY-MM>` | accounts created per UTC month |
+| `devices.by_platform.<platform>` | devices per platform |
+| `accounts.device_seen_7d`, `accounts.device_seen_30d` | accounts with a device whose `last_seen` is inside that many days |
+| `accounts.topics.<n>` | accounts holding n topics: `0`, `1`, `2`, `3_plus` |
+| `accounts.critical_topics.<n>` | accounts holding n topics with the critical switch on: `0`, `1`, `2`, `3_plus` |
+| `accounts.with_message` | accounts with at least one stored message that is not a test alarm (titled `Crit Alarm test`, §3.3) |
+| `accounts.only_test_messages` | accounts whose stored messages are all test alarms |
+| `accounts.with_incident`, `accounts.with_acked_incident` | accounts with at least one stored incident, and with at least one that was acknowledged |
+| `accounts.with_identity` | accounts holding a sign-in identity |
+| `accounts.p4_peak.<band>` | accounts by their highest heads-up count on one UTC day still stored: `1_4`, `5_24`, `25_49`, `50_plus` |
+| `relay_servers` | relay keys that are not `legacy` |
+| `pack_grants.<pack>` | operator grants per pack |
+| `topics.with_heartbeat` | topics with a heartbeat (§3.10) |
+| `devices.watching` | devices with the watchdog on (§4.6) |
+
+It prints no account id, device id, topic name, token, email or message text. A line whose
+count is zero is printed with `0`. Because the command runs no migration, a line whose table
+does not exist yet in that database is left out, so `topics.with_heartbeat` and
+`devices.watching` appear only on a server built with §3.10 and §4.6. In `selfhosted` mode only
+`topics.with_heartbeat` is printed, because a self-hosted server holds no accounts.
+Any argument other than `--json` exits non-zero and prints the usage line.
+
 ### 4.5 Weekly check
 
 ```
@@ -1157,6 +1390,162 @@ All four routes take the device's own `dv_`, and each reaches that one device's 
 
 `GET .../checks` returns the device's rounds, newest first. `limit` defaults to 20 and stops at 200. The relay keeps a round for 90 days, whatever the tier. The route answers whatever the account's tier is today. A round that is still open is in the list with `"result":null` and `"closed_at":null`.
 
+### 4.6 Server watchdog
+
+A phone connected to a self-hosted server can ask the relay to ring it when that server stops
+answering. The relay checks the server, and when the server has missed enough checks in a row
+the relay opens an incident in its own incident engine and pushes it to the phone like any
+alarm. The app makes no alarm of its own.
+
+```
+PUT    /relay/v1/devices/{device_id}/watch
+  Authorization: Bearer dv_...
+  { "base_url":"<the server's base_url>", "enabled":true }
+→ 200 { ...watch }
+→ 400 {"error":"invalid base_url"}           // breaks a rule of §4.1
+→ 422 {"error":"server not registered"}      // no live relay key for that base_url
+→ 422 {"error":"server not answering"}       // the first check failed
+→ 429 {"code":42901,"http":429,"error":"rate limited"}   // over 6 enrolments in an hour
+
+PUT    /relay/v1/devices/{device_id}/watch
+  { "enabled":false }
+→ 200 { "enabled":false }
+
+GET    /relay/v1/devices/{device_id}/watch
+  Authorization: Bearer dv_...
+→ 200 { "enabled":true, "base_url":"<the server's base_url>",
+        "state":"up"|"down"|"unknown",
+        "misses":0, "last_checked_at":1765400000, "last_answered_at":1765400000,
+        "incident_id":null }
+→ 200 { "enabled":false }
+```
+
+All three take the device's own `dv_`. Another device's token answers `404`, as on every device
+route.
+
+**One watch per device.** A `PUT` with `"enabled":true` replaces the device's watch. `false`
+removes it and always answers `200`. A device that never calls this route is never watched.
+
+**Which servers.** The `base_url` must hold a live relay key (§4.1) that is not `legacy`. The
+relay never calls a `base_url` that has not registered with it. The rules of §4.1 apply on
+every check, not only at enrolment: `https`, a public host, public addresses only, no redirects.
+A server that holds its key through the operator's registration secret on a private network
+fails them and answers `422 {"error":"server not answering"}`.
+
+**The check.** `GET {base_url}/v1/health` (§3.6), with a 10 second timeout. A `200` whose body
+is `{"ok":true}` is an answer. Anything else is a miss: another status, a timeout, a TLS or DNS
+failure, a redirect. The relay checks each watched `base_url` once a minute, once however many
+devices watch it. Enrolling runs one check at once, and a miss answers `422`. When the relay
+checked that `base_url` in the last 60 seconds, enrolling uses that result and makes no new
+call. A device may make at most 6 `PUT` calls with `"enabled":true` in any rolling hour, and
+answers `429` past that, so a device cannot use the relay to call a server over and over.
+
+**When it rings.** After 5 misses in a row, `state` becomes `down` and the relay opens one
+incident for each account with a device watching that `base_url`, through the same path a
+priority-5 publish uses (§1.7). The incident sits on a topic the relay keeps for that account
+and that `base_url`, with the critical switch on. The message carries
+`"source":"watchdog"` (§1.6). The repeat loop, `max_ring_s`, the acknowledge and the desk
+timer are the ones every incident has. The push goes to the devices of the account that watch
+that `base_url`, and only those.
+
+**Where the incident lives.** On the relay, not on the self-hosted server. The push's `server`
+field is the relay's own `base_url`, so the app acknowledges at
+`{relay base_url}/v1/incidents/{id}/ack` with its `dv_`, and reads it with
+`GET /v1/incidents/{id}` there (§3.2).
+
+**One alarm per outage.** While `state` is `down` the relay opens nothing more. One answer sets
+`state` to `up` and `misses` to 0. An answer never acknowledges or closes the incident: the
+person does that. A new outage after an answer rings again.
+
+**When the relay is the one that cannot reach out.** In a minute where at least 3 watched
+servers are checked and more than half miss, the relay counts no miss for any of them and
+rings nobody. A relay that was not running for more than two minutes starts every watch's
+`misses` from 0.
+
+**What the relay learns.** Whether a `base_url` answers `/v1/health`, which needs no
+credential and which anyone can ask. Any device may watch any registered `base_url`, and the
+only effect is that its own phone rings when that server is down.
+
+**The watchdog topic is not the account's.** It does not appear in `GET /v1/topics` (§3.1), it
+cannot be published to, renamed or deleted through §3.1, and it does not count against
+`caps.critical_topics`. Its incidents appear in `GET /v1/incidents` (§3.2) on the relay like any
+other, are kept for `history_days` (§4.2) and are deleted with the account.
+
+**Plans.** Every tier gets the watchdog, and no cap applies to it. A self-hosted server does
+nothing new: it already answers `/v1/health`. A relay that serves §4.6 reports `watchdog` in
+`features` (§3.4).
+
+### 4.7 Delivery receipts
+
+For each alarm, the relay keeps three times per device: when APNs or FCM accepted the push,
+when the app received it, and when the app rang. The fourth time, "I'm up", is the incident's
+`acked_at` (§3.2) on the server that owns the incident.
+
+```
+POST   /relay/v1/devices/{device_id}/alarms/{incident_id}/receipt
+  Authorization: Bearer dv_...
+  { "stage":"received"|"rang", "at":1765400004 }     // at optional
+→ 200 { "counted":true }
+→ 200 { "counted":false }                            // that stage was already recorded
+→ 400 {"error":"invalid request"}                    // stage missing or unknown
+→ 404 {"error":"not found"}                          // no alarm push for this incident reached this device
+
+GET    /relay/v1/alarms/{incident_id}/delivery
+  Authorization: Bearer dv_...
+→ 200 { "incident_id":"inc_9a8b7c",
+        "devices":[ { "platform":"ios", "current":true,
+                      "accepted_at":1765400001,
+                      "received_at":1765400004, "device_received_at":1765400003,
+                      "rang_at":1765400005,     "device_rang_at":1765400004 } ] }
+→ 403 {"error":"tier","tier":"hosted"}
+```
+
+**Which pushes.** An alarm push is an `open`, `repeat` or `reopen`, or a `p5` that carries an
+`incident_id` (§4.1). The first one APNs or FCM accepts with a `2xx` for a device starts that
+device's row for the incident and sets `accepted_at`. A refused push, a timeout and a push to a
+device with no token set nothing. A heads-up and a state kind (`ack`, `close`, `expire`) never
+start a row. One row per device per incident: a later repeat or a reopen changes nothing.
+
+**Recording never touches the alarm.** The relay writes the row as soon as the send to that
+device has returned, before a receipt can be expected. A write that fails is logged and loses
+the row. It never delays, retries or changes a push.
+
+**A receipt that comes before its row.** A phone can answer faster than the provider's reply
+reaches the relay. A receipt `POST` that finds no row answers `404`, and the app tries again
+after 10, 30 and 90 seconds, then stops.
+
+**The receipt.** The app sends `received` when the push reaches it and `rang` when it starts
+the alarm, each once. As in §4.5, the relay's clock decides. `received_at` and `rang_at` are the
+relay's time when the receipt arrived. `at` is the device's clock, stored as
+`device_received_at` or `device_rang_at`, and used for nothing. A receipt that repeats a stage
+already recorded answers `"counted":false` and changes nothing. The body limit is 16 KiB, and a
+body over it is read as a receipt with no `at`.
+
+**A missing time claims nothing.** iOS may not wake the app for a push, and an app may be
+stopped before it reports. A row with `accepted_at` and no `received_at` says the provider
+accepted the push. It does not say the phone failed to ring.
+
+**Who reads them.** Any device on the account, with its own `dv_`, for the devices of that
+account. Rows of another account are never returned. `devices` is empty when the relay holds no
+row for the incident. `current` marks the calling device. No route returns receipts to a topic
+token.
+
+**Plans.** The relay starts a row only while the device's account is on `hosted`. `GET` answers
+`403 {"error":"tier","tier":"hosted"}` on any other tier. A receipt `POST` for an incident with
+no row answers `404`, which is what a device on another tier gets.
+
+**A phone on a self-hosted server gets no receipts.** Receipts go by the tier of the phone's
+account on the relay, `hosted` is the only tier that gets them, and no plan is sold for a
+self-hosted server (§4.2). The relay cannot see which server a phone is connected to, so the
+app keeps its half of the rule, as for the weekly check (§4.5): while it is connected to a
+self-hosted server it sends no receipt and does not show the timeline. The self-hosted server
+itself is never involved.
+
+**How long.** A row is kept for the account's `history_days` (§4.2) from `accepted_at`, and is
+deleted by the same prune. It is deleted with its device (§4.2) and with the account (§3.7).
+
+A relay that serves §4.7 reports `receipts` in `features` (§3.4).
+
 ---
 
 ## 5. Push payloads
@@ -1189,6 +1578,11 @@ payload (relay_content: none):
 ```
 
 **`topic` is the topic's name, on every alarm push.** It is the same name the alert body shows on a `relay_content: none` push, so it reveals nothing the notification does not. The app uses it to look up that topic's ring timers and critical switch when it schedules the local alarm chain. Added in 1.27.0; an older server leaves it out, and the app then falls back to its default timers.
+
+**A watchdog alarm (§4.6) is an ordinary alarm push from the relay's own incident engine.**
+Its `server` is the relay's `base_url`, its `topic` is the name of the relay's watchdog topic,
+and nothing else in the payload differs. A phone connected to a self-hosted server receives it
+from a server other than its own and must ring for it.
 
 **`ring_until` is the last second the phone may ring for this incident on its own.** It is `opened_at + max_ring_s` in epoch seconds, and a `reopen` moves it to the new `opened_at`. It is on `open`, `repeat`, `reopen`, and on a `p5` that joins an open incident; a `p5` on a topic whose switch is off has no incident and carries `null`. A phone that silences an alarm without acknowledging it re-arms locally until this second and no later; after it, only a fresh push from the server may ring. Server time; a client allows a small margin and stops at whichever comes first of `ring_until` and an `expire`.
 
@@ -1243,6 +1637,8 @@ It shows nothing and never rings. The Mac app stops any ringing for that inciden
 ```
 
 Data-only. The app builds the full-screen alarm notification itself.
+
+A watchdog alarm (§4.6) reaches Android the same way: its `server` is the relay's `base_url`, and the app rings for it as §5.1 says.
 
 **State kinds reach Android too.** When an incident is acknowledged, closed or expires, the server sends a data-only push with `kind` set to `ack`, `close` or `expire`, the same `incident_id` and `server`, no `priority`, no `title`, no `body`, `ring_until` absent, `collapse_key` the incident id and a `ttl` of 60 seconds. The app stops any ringing for that incident, cancels any local re-arm, and updates or removes its card. These pushes never ring and never post a new notification. They exist because an incident is handled on whichever device the user picks up, and every other device has to hear that. iOS gets the same information through the Live Activity update (§5.3), never as an alarm push.
 
