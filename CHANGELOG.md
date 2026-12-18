@@ -3,6 +3,41 @@
 Versions here are the API contract's versions (`docs/api.md`), not the server
 binary's. The binary's version is in `package.json`.
 
+## 1.29.0 - 2026-12-19
+
+### Added
+
+- `GET /v1/info` may carry `features`, a list of what the server does
+  beyond 1.28.0: `actions`, `heartbeat`, `watchdog`, `receipts` (§3.4). A
+  missing field reads as an empty list.
+- `X-Actions` (aliases `Actions`, `Action`) and JSON `actions` are stored
+  and returned as `actions` on the message object: up to 3 `view` or `http`
+  buttons. A bad action is dropped and never fails the publish. An action
+  never acknowledges or closes an incident, and an `http` action to the
+  server's own origin is dropped (§1.3).
+- Heartbeat topics: `GET`, `PUT` and `DELETE /v1/topics/{name}/heartbeat`,
+  and `GET`/`POST /v1/ping/{topic}` with a topic token. A late ping
+  publishes one priority-5 message to the topic through the normal path,
+  once per late state. A restart excuses a ping only when it fell inside
+  the downtime (§3.10).
+- Server watchdog: `PUT` and `GET /relay/v1/devices/{device_id}/watch`. The
+  relay checks a registered self-hosted server's `/v1/health` once a minute
+  and, after 5 misses in a row, opens an incident in its own engine and
+  pushes it to the watching devices (§4.6, §5.1).
+- Delivery receipts on `hosted` accounts:
+  `POST /relay/v1/devices/{device_id}/alarms/{incident_id}/receipt` and
+  `GET /relay/v1/alarms/{incident_id}/delivery`. Kept for `history_days`
+  (§4.7).
+- `source` on a message the server made: `heartbeat` or `watchdog` (§1.6).
+- `critalarm counts [--json]`, a read-only operator count report that
+  prints no identifier (§4.4).
+
+### Changed
+
+- `X-Actions` leaves the "accepted and ignored" list (§1.4). Nothing that
+  exists changes meaning. An app built before 1.29.0 ignores `features`,
+  `actions` and `source`.
+
 ## 1.28.0 - 2026-11-13
 
 ### Security
