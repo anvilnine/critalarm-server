@@ -40,6 +40,24 @@ function pushBody(overrides: Record<string, unknown>) {
   return JSON.stringify({ topic_hash: remoteHash, topic: "remote", incident_id: "inc_remote", message_id: "m_remote", priority: 5, kind: "p5", ring_until: 1_060, ...overrides });
 }
 
+// The real APNs and FCM senders behind the real dispatcher, each recording what
+// it would put on the wire.
+function senders(db: ReturnType<typeof openDatabase>) {
+  const apnsBodies: Record<string, unknown>[] = [];
+  const transport: ApnsTransport = { send: async (_path, _headers, body) => { apnsBodies.push(JSON.parse(body) as Record<string, unknown>); return { status: 200, headers: {}, body: "" }; }, close: () => {} };
+  const apns = new ApnsSender({ teamId: "t", keyId: "k", privateKey: apnsKey, bundleId: "app.critalarm", environment: "production", clock: { now: () => 1_000 }, transport: () => transport });
+  const fcmData: Record<string, string>[] = [];
+  const fcm = new FcmSender({
+    projectId: "p", clientEmail: "p@p.iam.gserviceaccount.com", privateKey: fcmKey, tokenUrl: "https://oauth.example.test/token", clock: { now: () => 1_000 },
+    fetch: async (request) => {
+      if (request.url === "https://oauth.example.test/token") return Response.json({ access_token: "a", expires_in: 3_600 });
+      fcmData.push(((await request.json()) as { message: { data: Record<string, string> } }).message.data);
+      return new Response(null, { status: 200 });
+    },
+  });
+  return { dispatcher: new PushDispatcher(db, { apns, fcm, liveActivity: apns }), apnsBodies, fcmData };
+}
+
 function send(app: ReturnType<typeof createRelayRouter>, body: string) {
   return app.request("/relay/v1/push", { method: "POST", headers: { Authorization: "Bearer rk_test", "content-type": "application/json" }, body });
 }
@@ -121,8 +139,51 @@ describe("relay push kind p5", () => {
       expect(aps[1]).not.toHaveProperty("sound");
       expect(aps[1]).not.toHaveProperty("content-available");
 
-      expect(fcmData[0]).toEqual({ incident_id: "inc_remote", server: "", kind: "p5", priority: "5", ring_until: "1060" });
-      expect(fcmData[1]).toEqual({ server: "", kind: "p5", priority: "5" });
+      expect(fcmData[0]).toEqual({ incident_id: "inc_remote", server: "https://alerts.example.com", kind: "p5", priority: "5", ring_until: "1060" });
+      expect(fcmData[1]).toEqual({ server: "https://alerts.example.com", kind: "p5", priority: "5" });
+    } finally { db.close(); }
+  });
+
+  // api.md §5.1 and §5.2. Every relayed push names the server that pushed it:
+  // the base_url the relay key was registered for. The phones drop a push whose
+  // server has no host, so an empty value means no alarm rings.
+  it.each(["open", "repeat", "reopen", "p4", "p5", "ack", "close", "expire"] as const)("puts the registered base_url in server on every %s push, APNs and FCM", async (kind) => {
+    const db = seed();
+    try {
+      // A state kind reaches Android and macOS only, so a Mac is subscribed
+      // too, and open starts a Live Activity on the iPhone.
+      db.prepare("INSERT INTO devices (id,account_id,device_token_hash,platform,push_token,last_seen) VALUES ('dev_mac','acc_1','h3','macos','mac-token',1)").run();
+      db.prepare("INSERT INTO subscriptions (device_id, topic_hash) VALUES ('dev_mac',?)").run(remoteHash);
+      db.prepare("INSERT INTO device_tokens (device_id,kind,activity_id,incident_id,token,updated_at) VALUES ('dev_ios','la_start','',NULL,'la-token',1)").run();
+      const { dispatcher, apnsBodies, fcmData } = senders(db);
+      const app = createRelayRouter(db, async (event) => dispatcher.dispatch([event]), new Counters(db, { now: () => 1 }));
+
+      expect((await send(app, pushBody({ kind, priority: kind === "p4" ? 4 : 5 }))).status).toBe(202);
+
+      const alarms = apnsBodies.filter((body) => !("event" in (body.aps as Record<string, unknown>)));
+      const activities = apnsBodies.filter((body) => "event" in (body.aps as Record<string, unknown>));
+      expect(alarms.length).toBeGreaterThan(0);
+      expect(fcmData.length).toBeGreaterThan(0);
+      for (const body of alarms) expect(body.server).toBe("https://alerts.example.com");
+      for (const data of fcmData) expect(data.server).toBe("https://alerts.example.com");
+      if (kind === "open") {
+        expect(activities).toHaveLength(1);
+        expect((activities[0]?.aps as { attributes: Record<string, unknown> }).attributes.server).toBe("https://alerts.example.com");
+      }
+    } finally { db.close(); }
+  });
+
+  // A push from a server the relay does not serve directly: the server address
+  // in its payload is the one its topic was made under, as it was before relayed
+  // pushes carried one.
+  it("leaves the server of a hosted alarm push as the topic's own address", async () => {
+    const db = seed();
+    try {
+      const { dispatcher, apnsBodies, fcmData } = senders(db);
+      await dispatcher.dispatch([{ kind: "open", topicHash: remoteHash, topic: "remote", incidentId: "inc_h", messageId: "m_h", priority: 5, maxRingS: 60, ringUntil: 1_060, server: "https://relay.critalarm.app", title: "T", body: "B", critical: true, accountId: "acc_1" }]);
+
+      expect(apnsBodies.map((body) => body.server)).toEqual(["https://relay.critalarm.app"]);
+      expect(fcmData.map((data) => data.server)).toEqual(["https://relay.critalarm.app"]);
     } finally { db.close(); }
   });
 
