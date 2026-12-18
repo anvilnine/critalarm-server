@@ -7,10 +7,30 @@ import { relayKeyHash } from "./relay/hash.js";
 import { Counters } from "./stats/counters.js";
 import { deleteAccount, findAccount } from "./v1/accounts.js";
 import { parseSinceDate, reportCancelAnswers } from "./admin/cancel-answers-report.js";
+import { countsUsage, openReadOnly, parseCountsArgs, reportCounts } from "./admin/counts-report.js";
 
-const usage = "usage: critalarm token show|rotate\n       critalarm stats zero-key <relay_key>\n       critalarm account delete <acc_id>|--email <address>\n       critalarm cancel-answers [--since YYYY-MM-DD]";
+const usage = "usage: critalarm token show|rotate\n       critalarm stats zero-key <relay_key>\n       critalarm account delete <acc_id>|--email <address>\n       critalarm cancel-answers [--since YYYY-MM-DD]\n       critalarm counts [--json]";
 const config = loadConfig(process.env);
-const db = openDatabase(join(config.dataDir, "critalarm.sqlite"));
+const databasePath = join(config.dataDir, "critalarm.sqlite");
+
+// api.md §4.4. `counts` branches before the database is opened for writing: it
+// opens its own read-only handle and never runs a migration.
+if (process.argv[2] === "counts") {
+  const options = parseCountsArgs(process.argv.slice(3));
+  if (options === undefined) {
+    console.error(countsUsage);
+    process.exit(2);
+  }
+  const readOnly = openReadOnly(databasePath);
+  try {
+    console.log(reportCounts(readOnly, config.mode ?? "selfhosted", options.json, Math.floor(Date.now() / 1000)));
+  } finally {
+    readOnly.close();
+  }
+  process.exit(0);
+}
+
+const db = openDatabase(databasePath);
 migrate(db);
 
 // `stats zero-key` takes the plain key a server was issued (rk_...) or the key
