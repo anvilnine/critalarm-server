@@ -29,8 +29,8 @@ export function pollBody(
       const boundary = db.prepare("SELECT created_at, rowid AS sequence FROM messages WHERE topic_id = ? AND id = ?")
         .get(topic.id, since.messageId) as { created_at: number; sequence: number } | undefined;
       if (boundary === undefined) return "";
-      clauses.push("(created_at > ? OR (created_at = ? AND rowid > ?))");
-      parameters.push(boundary.created_at, boundary.created_at, boundary.sequence);
+      clauses.push("(created_at, rowid) > (?, ?)");
+      parameters.push(boundary.created_at, boundary.sequence);
     } else {
       clauses.push(since.inclusive ? "created_at >= ?" : "created_at > ?");
       parameters.push(since.timestamp);
