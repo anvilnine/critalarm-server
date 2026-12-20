@@ -58,11 +58,12 @@ describe("ntfy poll", () => {
     expect((await ndjson(await app.request("/prod/json?poll=1&since=10m", { headers }))).map((message) => message.id)).toEqual(["m_boundary", "m_new"]);
   });
 
-  it("uses a message id as an exclusive boundary", async () => {
+  it("resumes after the message id in time order even when inserts arrive out of order", async () => {
     const { add, app } = setup();
+    add("m_c", 801);
     add("m_a", 800);
     add("m_b", 800);
-    add("m_c", 801);
+    add("m_old", 799);
     expect((await ndjson(await app.request("/prod/json?poll=1&since=m_a", { headers }))).map((message) => message.id)).toEqual(["m_b", "m_c"]);
   });
 
