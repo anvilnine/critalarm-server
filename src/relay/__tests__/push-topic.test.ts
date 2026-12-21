@@ -230,6 +230,21 @@ describe("a relay key pushes only its own server's topics", () => {
       expect(events[0]?.topic).toBe("");
     } finally { db.close(); }
   });
+  it("names the server the key was registered for, whatever address the body gives", async () => {
+    const db = openDatabase(":memory:");
+    migrate(db);
+    try {
+      db.prepare("INSERT INTO accounts (id,tier,created_at) VALUES ('acc_a','hosted',1)").run();
+      db.prepare("INSERT INTO devices (id,account_id,device_token_hash,platform,push_token,last_seen) VALUES ('dev_a','acc_a','h','ios','t',1)").run();
+      db.prepare("INSERT INTO subscriptions (device_id, topic_hash) VALUES ('dev_a',?)").run(topicHash(A, "prod"));
+      db.prepare("INSERT INTO relay_servers (id,base_url,version,relay_key_hash,created_at,legacy) VALUES ('r',?,'1',?,1,0)").run(A, relayKeyHash("rk_new"));
+      const events: { server: string }[] = [];
+      const app = createRelayRouter(db, async (event) => { events.push(event); }, new Counters(db, { now: () => 1 }));
+      const response = await app.request("/relay/v1/push", { method: "POST", headers: { Authorization: "Bearer rk_new" }, body: JSON.stringify({ topic_hash: topicHash(A, "prod"), topic: "prod", incident_id: "i", message_id: "m", priority: 5, kind: "open", server: B, base_url: B }) });
+      expect(response.status).toBe(202);
+      expect(events.map((event) => event.server)).toEqual([A]);
+    } finally { db.close(); }
+  });
 });
 
 describe("a key issued before 1.20.0", () => {

@@ -92,7 +92,10 @@ export function createRelayRouter(
       priority: body.priority,
       maxRingS: 1800,
       ringUntil: body.ring_until ?? null,
-      server: "",
+      // api.md §5.1 and §5.2. The pushing server's address, as registered for
+      // this key. Never taken from the body. The phones drop a push whose
+      // server has no host.
+      server: server.base_url,
       title: body.title ?? "Crit Alarm",
       body: body.body ?? "Critical alert",
       critical: isCritical(body),
