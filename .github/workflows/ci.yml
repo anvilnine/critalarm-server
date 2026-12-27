@@ -4,10 +4,12 @@ name: CI
 # Mac: a `pull_request` trigger plus a self-hosted runner lets a stranger run
 # their code on that machine. If you ever move a job back to `self-hosted`,
 # drop the `pull_request` trigger with it.
+#
+# Pull requests only. On a push to main, release.yml's `test` job runs the same
+# type check and tests, and its `publish` job builds the same Dockerfile, so a
+# push trigger here ran them all twice.
 on:
   pull_request:
-  push:
-    branches: [main]
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
