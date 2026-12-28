@@ -93,8 +93,10 @@ export function applyRevenueCatEvent(deps: TierDependencies, event: RevenueCatEv
     // account_id is written on the update too. The only way it can move is when
     // resolveAccount followed a tombstone, so a late event for a merged account
     // repoints its billing id at the account that absorbed it.
+    // An accepted event supersedes every read already in flight. A renewal
+    // can keep the same tier and timestamp as the previous event.
     deps.db
-      .prepare("INSERT INTO account_billing_ids (app_user_id, account_id, linked_at, last_event_at, entitled_tier) VALUES (?, ?, ?, ?, ?) ON CONFLICT(app_user_id) DO UPDATE SET account_id = excluded.account_id, last_event_at = excluded.last_event_at, entitled_tier = excluded.entitled_tier")
+      .prepare("INSERT INTO account_billing_ids (app_user_id, account_id, linked_at, last_event_at, entitled_tier) VALUES (?, ?, ?, ?, ?) ON CONFLICT(app_user_id) DO UPDATE SET account_id = excluded.account_id, last_event_at = excluded.last_event_at, entitled_tier = excluded.entitled_tier, applied_seq = read_seq")
       .run(body.app_user_id, accountId, receivedAt, eventAt, tier);
 
     const current = deps.db.prepare("SELECT tier FROM accounts WHERE id = ?").get(accountId) as { tier: Tier };

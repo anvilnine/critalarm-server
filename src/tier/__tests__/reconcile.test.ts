@@ -4,8 +4,9 @@ import { openDatabase } from "../../store/database.js";
 import { migrate } from "../../store/migrations.js";
 import { createBilling } from "../billing-startup.js";
 import { reconcileAccount, reconcileAll, startReconcileSweep, type ReconcileDependencies } from "../reconcile.js";
+import { applyRevenueCatEvent } from "../revenuecat.js";
 import type { Tier } from "../types.js";
-import { billingRow, linkBillingId, listing, quietLog, storedPacks } from "./store-fakes.js";
+import { billingRow, linkBillingId, listing, manualFetch, quietLog, storedPacks } from "./store-fakes.js";
 
 const NOW = 1_700_000_000;
 
@@ -189,11 +190,80 @@ describe("a configured pack beside a tier", () => {
     await billing(deps, mode).sweep();
 
     expect(tierOf(db)).toBe("hosted");
-    expect(billingRow(db, "acc_1")).toMatchObject({ entitled_tier: "hosted", applied_seq: 0 });
+    expect(billingRow(db, "acc_1")).toMatchObject({ entitled_tier: "hosted", applied_seq: 1, checked_at: null });
     expect(storedPacks(db)).toEqual([]);
     if (mode === "shadow") {
       expect(logged(log)).toContainEqual(expect.objectContaining({ event: "billing_shadow", read_tier: "free", stored_tier: "hosted" }));
     }
+  });
+
+  describe.each(["off", "shadow"] as const)("a delayed sweep with reads %s", (mode) => {
+    function startSweep(tier: Tier, next: Answer = listing()) {
+      quietLog();
+      const { db, deps } = setup([next], tier, tier);
+      // Separate events can share a timestamp, and a renewal can keep the same tier.
+      db.prepare("UPDATE account_billing_ids SET last_event_at = ? WHERE app_user_id = 'acc_1'").run(NOW);
+      const slow = manualFetch();
+      const fetch = vi.fn(deps.fetch).mockImplementationOnce(slow.fetch);
+      const service = billing({ ...deps, fetch }, mode);
+      const sweep = service.sweep();
+      expect(slow.pending).toHaveLength(1);
+      const finish = async (answer: Answer) => {
+        slow.pending[0]?.answer(answer);
+        await sweep;
+      };
+      return { db, deps, service, finish };
+    }
+
+    it.each([
+      { type: "INITIAL_PURCHASE", before: "free", after: "hosted", delayed: listing(pack) },
+      { type: "RENEWAL", before: "hosted", after: "hosted", delayed: listing(pack) },
+      { type: "EXPIRATION", before: "hosted", after: "free", delayed: listing(hosted, pack) },
+    ] as const)("cannot undo a newer $type event", async ({ type, before, after, delayed }) => {
+      const { db, deps, finish } = startSweep(before);
+      applyRevenueCatEvent({
+        db, clock: deps.clock,
+        ids: { account: () => "unused", deviceToken: () => "unused", accountJoinToken: () => "unused" },
+        revenueCat: { sharedSecret: "unused", entitlements: { crit_hosted: "hosted" } },
+      }, { event: { type, id: "newer", app_user_id: "acc_1", entitlement_id: "crit_hosted", event_timestamp_ms: NOW * 1_000 } });
+      expect(tierOf(db)).toBe(after);
+      const history = changes(db);
+
+      await finish(delayed);
+
+      expect(tierOf(db)).toBe(after);
+      expect(billingRow(db, "acc_1")?.entitled_tier).toBe(after);
+      expect(changes(db)).toEqual(history);
+      expect(storedPacks(db)).toEqual([]);
+    });
+
+    it("does not apply a pre-merge reply to the new owner of a billing id", async () => {
+      const { db, finish } = startSweep("free");
+      db.prepare("INSERT INTO accounts (id, tier, created_at) VALUES ('acc_2', 'free', 1)").run();
+      db.prepare("UPDATE account_billing_ids SET account_id = 'acc_2' WHERE app_user_id = 'acc_1'").run();
+
+      await finish(listing(hosted, pack));
+
+      expect(tierOf(db, "acc_2")).toBe("free");
+      expect(billingRow(db, "acc_1")).toMatchObject({ account_id: "acc_2", entitled_tier: "free", applied_seq: 0 });
+      expect(changes(db)).toEqual([]);
+    });
+
+    it.each([
+      { before: "free", after: "hosted", newer: listing(hosted, pack), delayed: listing(pack) },
+      { before: "hosted", after: "free", newer: listing(pack), delayed: listing(hosted, pack) },
+    ] as const)("cannot undo a post-merge change to $after", async ({ before, after, newer, delayed }) => {
+      const { db, service, finish } = startSweep(before, newer);
+      await service.afterMerge("acc_1");
+      expect(tierOf(db)).toBe(after);
+
+      await finish(delayed);
+
+      expect(tierOf(db)).toBe(after);
+      expect(billingRow(db, "acc_1")?.entitled_tier).toBe(after);
+      expect(changes(db)).toHaveLength(1);
+      expect(storedPacks(db)).toEqual([]);
+    });
   });
 
   it("repairs the tier paid for by a newly merged id", async () => {
@@ -225,6 +295,7 @@ describe("a configured pack beside a tier", () => {
     await billing(deps).sweep();
 
     expect(tierOf(db)).toBe("hosted");
+    expect(billingRow(db, "acc_1")).toMatchObject({ applied_seq: 0, checked_at: null });
     expect(changes(db)).toEqual([]);
   });
 
@@ -239,6 +310,7 @@ describe("a configured pack beside a tier", () => {
     await billing(deps).sweep();
 
     expect(tierOf(db)).toBe("hosted");
+    expect(billingRow(db, "acc_1")).toMatchObject({ applied_seq: 0, checked_at: null });
     expect(logged(log)).toContainEqual({ event: "reconcile_unknown_entitlement", app_user_id: "acc_1", entitlement_id: unknown.entitlement_id });
   });
 
@@ -249,6 +321,7 @@ describe("a configured pack beside a tier", () => {
     await billing(deps).sweep();
 
     expect(tierOf(db)).toBe("hosted");
+    expect(billingRow(db, "acc_1")).toMatchObject({ applied_seq: 0, checked_at: null });
     expect(changes(db)).toEqual([]);
   });
 

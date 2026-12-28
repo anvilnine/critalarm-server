@@ -129,9 +129,19 @@ function entitledTier(deps: LiveDependencies, appUserId: string, items: ActiveEn
   return best;
 }
 
-function applyTier(deps: LiveDependencies, appUserId: string, tier: Tier): void {
+type ReconcileRead = { app_user_id: string; account_id: string; read_seq: number };
+
+function applyTier(deps: LiveDependencies, read: ReconcileRead, tier: Tier): void {
+  const appUserId = read.app_user_id;
   deps.db.transaction(() => {
-    const link = deps.db.prepare("SELECT account_id, entitled_tier FROM account_billing_ids WHERE app_user_id = ?").get(appUserId) as { account_id: string; entitled_tier: Tier } | undefined;
+    // Ignore a reply if a newer read or webhook won, or a merge moved the id.
+    // Advance the fence even when the confirmed tier stays the same.
+    const link = deps.db.prepare(`
+      UPDATE account_billing_ids SET applied_seq = @read_seq
+      WHERE app_user_id = @app_user_id AND account_id = @account_id
+        AND applied_seq < @read_seq AND read_seq >= @read_seq
+      RETURNING account_id, entitled_tier
+    `).get(read) as { account_id: string; entitled_tier: Tier } | undefined;
     if (link === undefined) return;
     const at = deps.clock.now();
     if (link.entitled_tier !== tier) {
@@ -151,11 +161,16 @@ function applyTier(deps: LiveDependencies, appUserId: string, tier: Tier): void 
 }
 
 export async function reconcileBillingId(deps: LiveDependencies, appUserId: string): Promise<void> {
+  const read = deps.db.prepare(`
+    UPDATE account_billing_ids SET read_seq = read_seq + 1
+    WHERE app_user_id = ? RETURNING app_user_id, account_id, read_seq
+  `).get(appUserId) as ReconcileRead | undefined;
+  if (read === undefined) return;
   const items = await readActiveEntitlements(deps, appUserId);
   if (items === null) return;
   const tier = entitledTier(deps, appUserId, items);
   if (tier === null) return;
-  applyTier(deps, appUserId, tier);
+  applyTier(deps, read, tier);
 }
 
 function reconcileEach(deps: LiveDependencies, appUserIds: string[]): Promise<void> {
