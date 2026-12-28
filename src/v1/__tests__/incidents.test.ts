@@ -29,6 +29,11 @@ describe("incident list filters", () => {
     const app=createApp({config:{baseUrl:"https://a",relayUrl:"https://r",relayContent:"none",listen:":8080",port:8080,dataDir:"/data",behindProxy:false},db,clock:{now:()=>1},ids:{message:()=>"m",incident:()=>"i",timer:()=>"t"},dispatch:async()=>{}});const headers={Authorization:"Bearer dv_a"};
     const ids=async (path:string)=>((await (await app.request(path,{headers})).json()) as {id:string}[]).map(value=>value.id);
     expect(await ids("/v1/incidents?state=open")).toEqual(["inc_open","inc_stage"]);
+    expect(await ids("/v1/incidents?state=open&limit=1")).toEqual(["inc_open"]);
+    expect(await ids("/v1/incidents?state=acked&since=29")).toEqual(["inc_acked"]);
+    expect(await ids("/v1/incidents?state=acked&since=30")).toEqual([]);
+    expect(await ids("/v1/incidents?state=open&topic=acked")).toEqual([]);
+    expect(await ids("/v1/incidents?state=closed")).toEqual(["inc_closed"]);
     expect(await ids("/v1/incidents?topic=prod")).toEqual(["inc_open","inc_closed"]);
     expect(await ids("/v1/incidents?limit=2")).toEqual(["inc_open","inc_acked"]);
   });
