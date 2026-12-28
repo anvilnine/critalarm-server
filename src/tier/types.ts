@@ -2,7 +2,7 @@ import type Database from "better-sqlite3";
 import type { Clock } from "../incident/types.js";
 import type { BillingReads } from "./billing-reads.js";
 import type { ShadowReads } from "./billing-shadow.js";
-import type { PackIncludes } from "./packs.js";
+import type { PackId, PackIncludes } from "./packs.js";
 import type { ProxyTrust } from "../rate-limit.js";
 
 export type Tier = "free" | "relay" | "hosted";
@@ -38,6 +38,7 @@ export interface TierDependencies {
   // webhook is then not mounted at all, rather than mounted with a secret that
   // an empty Authorization header matches.
   revenueCat?: RevenueCatConfig;
+  packEntitlements?: Record<string, PackId>;
   // api.md §4.3. Absent means the relay does not read the store: every event
   // is applied to the tier directly and no purchase gives or removes a pack.
   storeReads?: StoreReads;

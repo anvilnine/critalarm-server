@@ -98,6 +98,7 @@ export function createApp(deps: AppDependencies): Hono {
           accountJoinToken: () => `aj_${crypto.randomUUID()}`,
         },
         ...(deps.config.revenueCat === undefined ? {} : { revenueCat: deps.config.revenueCat }),
+        packEntitlements: deps.config.revenueCatPackEntitlements ?? {},
         ...(deps.storeReads === undefined ? {} : { storeReads: deps.storeReads }),
         ...(deps.config.packIncludes === undefined ? {} : { packIncludes: deps.config.packIncludes }),
         behindProxy: deps.config.behindProxy,

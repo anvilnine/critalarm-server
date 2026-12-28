@@ -22,16 +22,18 @@ export function parseRevenueCatEvent(value: unknown): RevenueCatEvent {
   return eventSchema.parse(value);
 }
 
-// What this one billing id pays for after the event. A real expiry means it pays
-// for nothing; expiration_at_ms is read rather than the type trusted alone, so a
-// billing-issue event with a future expiry does not turn anyone's alarms off
-// because a card failed on a Tuesday. null means the event names no entitlement
-// we know, and the billing id keeps what it had.
+// A billing issue with a future expiry does not end the tier. An expiry
+// names only packs if every id maps to a pack and none maps to a tier.
 function entitledTier(deps: TierDependencies, event: RevenueCatEvent["event"]): Tier | null {
-  if (event.type === "EXPIRATION") return "free";
-  if (event.expiration_at_ms !== undefined && event.expiration_at_ms !== null && event.expiration_at_ms <= deps.clock.now() * 1_000) return "free";
   const configured = deps.revenueCat?.entitlements ?? {};
   const entitlements = [event.entitlement_id, ...event.entitlement_ids ?? []];
+  const expired = event.expiration_at_ms !== undefined && event.expiration_at_ms !== null && event.expiration_at_ms <= deps.clock.now() * 1_000;
+  if (event.type === "EXPIRATION" || expired) {
+    const packs = deps.packEntitlements ?? {};
+    const ids = entitlements.filter((id) => id !== undefined && id !== null);
+    if (ids.length > 0 && ids.every((id) => Object.hasOwn(packs, id) && !Object.hasOwn(configured, id))) return null;
+    return "free";
+  }
   for (const entitlement of entitlements) {
     if (entitlement !== undefined && entitlement !== null && configured[entitlement] !== undefined) return configured[entitlement];
   }

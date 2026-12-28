@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { loadConfig, type ReadsSetting } from "../../config.js";
+import { createApp } from "../../index.js";
 import { openDatabase } from "../../store/database.js";
 import { migrate } from "../../store/migrations.js";
 import { createBilling } from "../billing-startup.js";
@@ -174,13 +175,17 @@ describe("a configured pack beside a tier", () => {
   const hosted = entitlement("crit_hosted", null);
   const expired = entitlement("crit_hosted", (NOW - 1) * 1_000);
 
-  function billing(deps: ReconcileDependencies, mode: ReadsSetting = "off") {
-    return createBilling(loadConfig({
+  function billingConfig(mode: ReadsSetting) {
+    return loadConfig({
       MODE: "relay", BASE_URL: "https://relay.critalarm.app", DATA_DIR: "/tmp", ALLOW_NOOP_PUSH: "true",
-      REVENUECAT_SECRET_API_KEY: "sk-fake", REVENUECAT_PROJECT_ID: "proj_fake",
-      REVENUECAT_ENTITLEMENTS: "crit_relay=relay,crit_hosted=hosted",
-      REVENUECAT_PACK_ENTITLEMENTS: "store_extra=pro", REVENUECAT_READS: mode,
-    }), deps);
+      REVENUECAT_SHARED_SECRET: "rc-secret", REVENUECAT_SECRET_API_KEY: "sk-fake", REVENUECAT_PROJECT_ID: "proj_fake",
+      REVENUECAT_ENTITLEMENTS: "crit_relay=relay,crit_hosted=hosted,both=hosted",
+      REVENUECAT_PACK_ENTITLEMENTS: "store_extra=pro,second_extra=pro,both=pro", REVENUECAT_READS: mode,
+    });
+  }
+
+  function billing(deps: ReconcileDependencies, mode: ReadsSetting = "off") {
+    return createBilling(billingConfig(mode), deps);
   }
 
   it.each(["off", "shadow"] as const)("repairs a missed tier in the daily sweep with reads %s", async (mode) => {
@@ -234,6 +239,39 @@ describe("a configured pack beside a tier", () => {
       expect(tierOf(db)).toBe(after);
       expect(billingRow(db, "acc_1")?.entitled_tier).toBe(after);
       expect(changes(db)).toEqual(history);
+      expect(storedPacks(db)).toEqual([]);
+    });
+
+    it.each([
+      { reason: "a pack expiry", fields: { entitlement_id: "store_extra", entitlement_ids: ["store_extra"] }, after: "hosted" },
+      { reason: "a single pack id", fields: { entitlement_id: "store_extra" }, after: "hosted" },
+      { reason: "a pack refund", fields: { type: "CANCELLATION", entitlement_id: null, entitlement_ids: ["store_extra", "second_extra"] }, after: "hosted" },
+      { reason: "a tier expiry", fields: { entitlement_id: "crit_hosted", entitlement_ids: ["crit_hosted"] }, after: "free" },
+      { reason: "an id mapped to both", fields: { entitlement_id: "both" }, after: "free" },
+      { reason: "a tier beside a pack", fields: { entitlement_id: "crit_hosted", entitlement_ids: ["store_extra"] }, after: "free" },
+      { reason: "a pack beside an unknown id", fields: { entitlement_id: "store_extra", entitlement_ids: ["unknown"] }, after: "free" },
+      { reason: "an unnamed expiry", fields: { entitlement_ids: [] }, after: "free" },
+    ])("$reason leaves the tier at $after during and after a sweep", async ({ fields, after }) => {
+      const { db, deps, service, finish } = startSweep("hosted", listing(hosted));
+      const app = createApp({
+        config: billingConfig(mode), db, clock: deps.clock, storeReads: service.storeReads,
+        ids: { message: () => "m", incident: () => "i", timer: () => "t" }, dispatch: async () => {},
+      });
+      const response = await app.request("/webhooks/revenuecat", {
+        method: "POST", headers: { Authorization: "Bearer rc-secret", "content-type": "application/json" },
+        body: JSON.stringify({ event: { id: "expiry", app_user_id: "acc_1", type: "EXPIRATION", expiration_at_ms: (NOW - 1) * 1_000, ...fields } }),
+      });
+      const during = tierOf(db);
+      const link = billingRow(db, "acc_1");
+      await finish(listing(hosted));
+
+      const applied = after === "free" ? 1 : 0;
+      expect(response.status).toBe(200);
+      expect([during, tierOf(db)]).toEqual([after, after]);
+      expect(db.prepare("SELECT applied FROM billing_events WHERE event_id = 'expiry'").get()).toEqual({ applied });
+      expect(link).toMatchObject({ entitled_tier: after, read_seq: 1, applied_seq: applied });
+      expect(billingRow(db, "acc_1")).toMatchObject({ entitled_tier: after, applied_seq: 1, checked_at: null });
+      expect(changes(db)).toHaveLength(applied);
       expect(storedPacks(db)).toEqual([]);
     });
 
