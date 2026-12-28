@@ -134,12 +134,13 @@ type ReconcileRead = { app_user_id: string; account_id: string; read_seq: number
 function applyTier(deps: LiveDependencies, read: ReconcileRead, tier: Tier): void {
   const appUserId = read.app_user_id;
   deps.db.transaction(() => {
-    // Ignore a reply if a newer read or webhook won, or a merge moved the id.
+    // A newer read supersedes this one as soon as it starts, even if it fails.
+    // A webhook can advance applied_seq and a merge can move the id.
     // Advance the fence even when the confirmed tier stays the same.
     const link = deps.db.prepare(`
       UPDATE account_billing_ids SET applied_seq = @read_seq
       WHERE app_user_id = @app_user_id AND account_id = @account_id
-        AND applied_seq < @read_seq AND read_seq >= @read_seq
+        AND applied_seq < @read_seq AND read_seq = @read_seq
       RETURNING account_id, entitled_tier
     `).get(read) as { account_id: string; entitled_tier: Tier } | undefined;
     if (link === undefined) return;

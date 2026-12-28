@@ -212,7 +212,7 @@ describe("a configured pack beside a tier", () => {
         slow.pending[0]?.answer(answer);
         await sweep;
       };
-      return { db, deps, service, finish };
+      return { db, deps, service, fetch, finish };
     }
 
     it.each([
@@ -247,6 +247,39 @@ describe("a configured pack beside a tier", () => {
       expect(tierOf(db, "acc_2")).toBe("free");
       expect(billingRow(db, "acc_1")).toMatchObject({ account_id: "acc_2", entitled_tier: "free", applied_seq: 0 });
       expect(changes(db)).toEqual([]);
+    });
+
+    describe.each(["sweep", "merge"])("when the %s finishes first", (first) => {
+      it.each([
+        { result: "grace", answer: listing(pack, entitlement("crit_hosted", NOW * 1_000)), applied: 0 },
+        { result: "an unknown entitlement", answer: listing(pack, entitlement("not_mapped", null)), applied: 0 },
+        { result: "a failed read", answer: { status: 500 }, applied: 0 },
+        { result: "an active tier", answer: listing(pack, hosted), applied: 2 },
+      ])("ignores the older pack-only reply when the merge reports $result", async ({ answer, applied }) => {
+        const { db, service, fetch, finish } = startSweep("hosted", listing(pack));
+        const latest = manualFetch();
+        fetch.mockImplementationOnce(latest.fetch);
+        const merge = service.afterMerge("acc_1");
+        expect(latest.pending).toHaveLength(1);
+
+        const finishSweep = () => finish(listing(pack));
+        const finishMerge = () => {
+          latest.pending[0]?.answer(answer);
+          return merge;
+        };
+        const replies = first === "sweep" ? [finishSweep, finishMerge] : [finishMerge, finishSweep];
+        for (const reply of replies) {
+          await reply();
+          expect(tierOf(db)).toBe("hosted");
+        }
+        expect(billingRow(db, "acc_1")).toMatchObject({ entitled_tier: "hosted", read_seq: 2, applied_seq: applied, checked_at: null });
+        expect(changes(db)).toEqual([]);
+        expect(storedPacks(db)).toEqual([]);
+
+        await service.sweep();
+        expect(tierOf(db)).toBe("free");
+        expect(billingRow(db, "acc_1")?.applied_seq).toBe(3);
+      });
     });
 
     it.each([
