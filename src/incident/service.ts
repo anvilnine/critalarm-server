@@ -193,6 +193,11 @@ export class IncidentService {
   list(accountId: string, filter: IncidentFilter): IncidentWithMessages[] {
     const clauses = ["t.account_id = ?"];
     const parameters: (string | number)[] = [accountId];
+    // SQLite needs the partial index predicate alongside the exact state.
+    // Otherwise the history cutoff can send it through every past incident.
+    const active = filter.state === "open" || filter.state === "acked";
+    if (active) clauses.push("i.state IN ('open', 'acked')");
+    const index = active ? "INDEXED BY incidents_one_active_per_topic" : "";
     if (filter.state !== undefined) {
       clauses.push("i.state = ?");
       parameters.push(filter.state);
@@ -214,7 +219,7 @@ export class IncidentService {
     const rows = this.db
       .prepare(
         `SELECT ${SCOPED_INCIDENT_COLUMNS}
-         FROM incidents i JOIN topics t ON t.id = i.topic_id
+         FROM incidents i ${index} JOIN topics t ON t.id = i.topic_id
          WHERE ${clauses.join(" AND ")}
          ORDER BY i.opened_at DESC LIMIT ?`,
       )
