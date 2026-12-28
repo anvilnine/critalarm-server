@@ -26,7 +26,10 @@ export function pruneHistory(db: Database.Database, clock: Clock, mode: ServerMo
     `DELETE FROM messages
       WHERE created_at < ?
         AND topic_id IN (SELECT id FROM topics WHERE account_id = ?)
-        AND (incident_id IS NULL OR incident_id IN (SELECT id FROM incidents WHERE state IN ('closed', 'expired')))`,
+        AND (incident_id IS NULL OR EXISTS (
+          SELECT 1 FROM incidents
+          WHERE incidents.id = messages.incident_id AND incidents.state IN ('closed', 'expired')
+        ))`,
   );
   const deleteIncidents = db.prepare(
     `DELETE FROM incidents

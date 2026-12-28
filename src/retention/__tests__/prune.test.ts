@@ -92,6 +92,20 @@ describe("history prune", () => {
     } finally { db.close(); }
   });
 
+  it("checks each old message against its own incident on the same topic", () => {
+    const db = setup();
+    try {
+      addIncident(db, "expired", "acc_free", "expired", 12);
+      addMessage(db, "old", "acc_free", "expired", 12);
+      addIncident(db, "active", "acc_free", "open", 10);
+      addMessage(db, "keep", "acc_free", "active", 10);
+
+      expect(pruneHistory(db, clock, "hosted")).toEqual({ accounts: 2, incidents: 1, messages: 1 });
+      expect(ids(db, "incidents")).toEqual(["active"]);
+      expect(ids(db, "messages")).toEqual(["keep"]);
+    } finally { db.close(); }
+  });
+
   it("deletes nothing on a self-hosted server, whatever the age", () => {
     const db = setup();
     try {
