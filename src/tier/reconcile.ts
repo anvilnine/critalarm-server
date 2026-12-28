@@ -3,6 +3,7 @@ import { z } from "zod";
 import type { Clock } from "../incident/types.js";
 import { applyBillingTier, isHigherTier } from "./account-tier.js";
 import { DEFAULT_REQUEST_GAP_MS, linkedBillingIds, readBillingIds, READ_TIMEOUT_MS, SWEEP_INTERVAL_MS } from "./billing-sweep.js";
+import type { PackId } from "./packs.js";
 import type { Tier } from "./types.js";
 
 // Guard 4 of planning/accounts-plan.md section 8: read entitlements back from
@@ -27,6 +28,7 @@ export interface ReconcileDependencies {
   // server. Absent means the sweep does nothing at all: no timer, no read, and
   // no log line on every tick about a key that is never going to arrive.
   revenueCatApi?: RevenueCatApiConfig;
+  packEntitlements?: Record<string, PackId>;
   requestGapMs?: number;
 }
 
@@ -91,20 +93,31 @@ async function readActiveEntitlements(deps: LiveDependencies, appUserId: string)
 // trusted enough to write it down.
 function entitledTier(deps: LiveDependencies, appUserId: string, items: ActiveEntitlement[]): Tier | null {
   const nowMs = deps.clock.now() * 1_000;
+  const { entitlements } = deps.revenueCatApi;
+  const { packEntitlements = {} } = deps;
   let best: Tier = "free";
+  let listed: Tier = "free";
+  let hasPack = false;
   let unknown: string | null = null;
+  let expiredUnknown: string | null = null;
   for (const item of items) {
-    // Guard 3, seen from the sweep: read the expiry, do not trust the list
-    // membership. RevenueCat keeps an entitlement listed through a grace
-    // period, and a card that failed on a Tuesday must not stop an alarm.
-    if (item.expires_at !== undefined && item.expires_at !== null && item.expires_at <= nowMs) continue;
-    const tier = deps.revenueCatApi.entitlements[item.entitlement_id];
-    if (tier === undefined) {
-      unknown = item.entitlement_id;
-      continue;
+    const id = item.entitlement_id;
+    const tier = Object.hasOwn(entitlements, id) ? entitlements[id] : undefined;
+    const expired = item.expires_at !== undefined && item.expires_at !== null && item.expires_at <= nowMs;
+    if (tier !== undefined) {
+      if (isHigherTier(tier, listed)) listed = tier;
+      if (!expired && isHigherTier(tier, best)) best = tier;
+    } else if (Object.hasOwn(packEntitlements, id)) {
+      if (!expired) hasPack = true;
+    } else if (expired) {
+      expiredUnknown = id;
+    } else {
+      unknown = id;
     }
-    if (isHigherTier(tier, best)) best = tier;
   }
+  // A listed entitlement past its expiry may be in grace. Recognizing a
+  // pack must not turn a previously skipped read into a downgrade.
+  if (hasPack) unknown ??= expiredUnknown;
   if (unknown !== null) {
     // An entitlement the map does not name might be the one paying for this
     // account. Say so and change nothing, rather than downgrade on a map that
@@ -112,6 +125,7 @@ function entitledTier(deps: LiveDependencies, appUserId: string, items: ActiveEn
     report({ event: "reconcile_unknown_entitlement", app_user_id: appUserId, entitlement_id: unknown });
     return null;
   }
+  if (hasPack && isHigherTier(listed, best)) return null;
   return best;
 }
 

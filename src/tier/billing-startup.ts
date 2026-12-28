@@ -66,12 +66,12 @@ export function createBilling(config: Config, options: BillingOptions): Billing 
 
   const mode = readsMode(config);
   const gap = options.requestGapMs ?? DEFAULT_REQUEST_GAP_MS;
-  // The reconcile sweep's own dependencies, built exactly as main.ts built
-  // them before this file existed.
+  const packEntitlements = config.revenueCatPackEntitlements ?? {};
   const reconcile: ReconcileDependencies = {
     db,
     clock,
     fetch,
+    packEntitlements,
     ...(config.revenueCatApi === undefined ? {} : { revenueCatApi: config.revenueCatApi }),
     ...(options.requestGapMs === undefined ? {} : { requestGapMs: options.requestGapMs }),
   };
@@ -85,7 +85,7 @@ export function createBilling(config: Config, options: BillingOptions): Billing 
     };
   }
 
-  const api: StoreReadConfig = { ...config.revenueCatApi, packEntitlements: config.revenueCatPackEntitlements ?? {} };
+  const api: StoreReadConfig = { ...config.revenueCatApi, packEntitlements };
   const readTimeoutMs = options.readTimeoutMs ?? READ_TIMEOUT_MS;
   const daily = (run: () => Promise<void>): () => void => {
     const guarded = () => { void run().catch((error: unknown) => { console.error("revenuecat daily read failed", error); }); };

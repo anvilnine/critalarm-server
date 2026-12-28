@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { loadConfig } from "../../config.js";
+import { loadConfig, type ReadsSetting } from "../../config.js";
 import { openDatabase } from "../../store/database.js";
 import { migrate } from "../../store/migrations.js";
+import { createBilling } from "../billing-startup.js";
 import { reconcileAccount, reconcileAll, startReconcileSweep, type ReconcileDependencies } from "../reconcile.js";
 import type { Tier } from "../types.js";
+import { billingRow, linkBillingId, listing, quietLog, storedPacks } from "./store-fakes.js";
 
 const NOW = 1_700_000_000;
 
@@ -163,6 +165,103 @@ describe("a webhook that was lost", () => {
     expect(stub.urls.map((url) => url.split("/customers/")[1])).toEqual(["acc_1/active_entitlements", "acc_2/active_entitlements"]);
     expect(tierOf(db)).toBe("hosted");
     expect(tierOf(db, "acc_other")).toBe("free");
+  });
+});
+
+describe("a configured pack beside a tier", () => {
+  const pack = entitlement("store_extra", null);
+  const hosted = entitlement("crit_hosted", null);
+  const expired = entitlement("crit_hosted", (NOW - 1) * 1_000);
+
+  function billing(deps: ReconcileDependencies, mode: ReadsSetting = "off") {
+    return createBilling(loadConfig({
+      MODE: "relay", BASE_URL: "https://relay.critalarm.app", DATA_DIR: "/tmp", ALLOW_NOOP_PUSH: "true",
+      REVENUECAT_SECRET_API_KEY: "sk-fake", REVENUECAT_PROJECT_ID: "proj_fake",
+      REVENUECAT_ENTITLEMENTS: "crit_relay=relay,crit_hosted=hosted",
+      REVENUECAT_PACK_ENTITLEMENTS: "store_extra=pro", REVENUECAT_READS: mode,
+    }), deps);
+  }
+
+  it.each(["off", "shadow"] as const)("repairs a missed tier in the daily sweep with reads %s", async (mode) => {
+    const log = quietLog();
+    const { db, deps } = setup([listing(pack, hosted), listing()]);
+
+    await billing(deps, mode).sweep();
+
+    expect(tierOf(db)).toBe("hosted");
+    expect(billingRow(db, "acc_1")).toMatchObject({ entitled_tier: "hosted", applied_seq: 0 });
+    expect(storedPacks(db)).toEqual([]);
+    if (mode === "shadow") {
+      expect(logged(log)).toContainEqual(expect.objectContaining({ event: "billing_shadow", read_tier: "free", stored_tier: "hosted" }));
+    }
+  });
+
+  it("repairs the tier paid for by a newly merged id", async () => {
+    quietLog();
+    const { db, deps } = setup((url) => url.includes("acc_2") ? listing(hosted, pack) : listing());
+    linkBillingId(db, "acc_2", "acc_1");
+
+    await billing(deps).afterMerge("acc_1");
+
+    expect(tierOf(db)).toBe("hosted");
+    expect(billingRow(db, "acc_2")?.entitled_tier).toBe("hosted");
+    expect(storedPacks(db)).toEqual([]);
+  });
+
+  it("gives no tier for a pack alone when the paid tier is gone", async () => {
+    quietLog();
+    const { db, deps } = setup([listing(pack)], "hosted", "hosted");
+
+    await billing(deps).sweep();
+
+    expect(tierOf(db)).toBe("free");
+    expect(storedPacks(db)).toEqual([]);
+  });
+
+  it("keeps a listed tier that may be in grace when the pack is still active", async () => {
+    quietLog();
+    const { db, deps } = setup([listing(expired, pack)], "hosted", "hosted");
+
+    await billing(deps).sweep();
+
+    expect(tierOf(db)).toBe("hosted");
+    expect(changes(db)).toEqual([]);
+  });
+
+  it.each([
+    entitlement("not_mapped", null),
+    entitlement("constructor", null),
+    entitlement("unknown_in_grace", (NOW - 1) * 1_000),
+  ])("keeps the tier when neither map names $entitlement_id", async (unknown) => {
+    const log = quietLog();
+    const { db, deps } = setup([listing(unknown, pack, entitlement("crit_relay", null))], "hosted", "hosted");
+
+    await billing(deps).sweep();
+
+    expect(tierOf(db)).toBe("hosted");
+    expect(logged(log)).toContainEqual({ event: "reconcile_unknown_entitlement", app_user_id: "acc_1", entitlement_id: unknown.entitlement_id });
+  });
+
+  it("ignores the whole listing if the page after the pack fails", async () => {
+    quietLog();
+    const { db, deps } = setup([{ status: 200, body: { items: [pack], next_page: "/next" } }, { status: 500 }], "hosted", "hosted");
+
+    await billing(deps).sweep();
+
+    expect(tierOf(db)).toBe("hosted");
+    expect(changes(db)).toEqual([]);
+  });
+
+  it("uses the fenced read for both the tier and the pack with reads on", async () => {
+    quietLog();
+    const { db, deps, stub } = setup([listing(expired, pack)]);
+
+    await billing(deps, "on").sweep();
+
+    expect(stub.urls).toHaveLength(1);
+    expect(tierOf(db)).toBe("hosted");
+    expect(billingRow(db, "acc_1")?.applied_seq).toBe(1);
+    expect(storedPacks(db)).toEqual([{ app_user_id: "acc_1", pack: "pro", expires_at: null }]);
   });
 });
 
